@@ -39,13 +39,13 @@ def wiring_v1():
         elm.Label().at((0.4, -0.4)).label("+")
 
         # voltage divider
-        elm.Resistor().at((4, 0)).to((4, -3)).label("R1\n200k", "bottom")
+        elm.Resistor().at((4, 0)).to((4, -3)).label("R3\n200k", "bottom")
         elm.Dot().at((4, -3))
-        elm.Resistor().at((4, -3)).to((4, -6)).label("R2\n200k", "bottom")
+        elm.Resistor().at((4, -3)).to((4, -6)).label("R4\n200k", "bottom")
         elm.Ground().at((4, -6))
         wire((4, -3), (6.5, -3))
         elm.Dot().at((6.5, -3))
-        elm.Capacitor().at((6.5, -3)).to((6.5, -6)).label("C1 100n\n(optional)", "bottom")
+        elm.Capacitor().at((6.5, -3)).to((6.5, -6)).label("C2\n100n", "bottom")
         elm.Ground().at((6.5, -6))
         wire((6.5, -3), (9, -3))
         terminal((9, -3), "D0", "right")
@@ -73,7 +73,7 @@ def wiring_neopixel():
         elm.Label().at((6.3, -3.8)).label("D")
         elm.Label().at((4.5, -2.5)).label("G")
 
-        elm.Resistor().at((3.5, 0)).to((3.5, -3)).label("R3\n100k", "top")
+        elm.Resistor().at((3.5, 0)).to((3.5, -3)).label("R1\n100k", "top")
         elm.Dot().at((3.5, -3))
         wire((3.5, -3), tuple(q1.absanchors["gate"]))
 
@@ -91,18 +91,18 @@ def wiring_neopixel():
         wire((-1, -4.75), (0.5, -4.75))
         elm.Dot().at((0.5, -4.75))
         wire((0.5, -4.75), tuple(q2.absanchors["gate"]))
-        elm.Resistor().at((0.5, -4.75)).to((0.5, -7.75)).label("R4\n100k", "top")
+        elm.Resistor().at((0.5, -4.75)).to((0.5, -7.75)).label("R2\n100k", "top")
         elm.Ground().at((0.5, -7.75))
 
         # switched pixel supply
         wire((6, -3.75), (6, -5.5), (11, -5.5))
         elm.Dot().at((8.5, -5.5))
-        elm.Capacitor().at((8.5, -5.5)).to((8.5, -8)).label("C2\n100µ", "bottom")
+        elm.Capacitor().at((8.5, -5.5)).to((8.5, -8)).label("C1\n100µ", "bottom")
         elm.Ground().at((8.5, -8))
 
         # data line
         terminal((-1, -10), "D10")
-        elm.Resistor().at((-1, -10)).to((2.5, -10)).label("R5 330", "top")
+        elm.Resistor().at((-1, -10)).to((2.5, -10)).label("R5 220", "top")
         wire((2.5, -10), (11, -10))
 
         # the pixel
