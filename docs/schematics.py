@@ -41,7 +41,7 @@ def wiring_v1():
         # voltage divider
         elm.Resistor().at((4, 0)).to((4, -3)).label("R3\n200k", "bottom")
         elm.Dot().at((4, -3))
-        elm.Resistor().at((4, -3)).to((4, -6)).label("R4\n200k", "bottom")
+        elm.Resistor().at((4, -3)).to((4, -6)).label("R6\n200k", "bottom")
         elm.Ground().at((4, -6))
         wire((4, -3), (6.5, -3))
         elm.Dot().at((6.5, -3))

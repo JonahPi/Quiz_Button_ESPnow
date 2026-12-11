@@ -1,4 +1,5 @@
 // Node firmware, milestone M1: find the hub, send heartbeats, report presses.
+// Serial commands (FSD 12.1): b = simulated press, t [n] = burst test, x = stop, s = status.
 #include "common.h"
 
 static const uint8_t BROADCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
@@ -16,6 +17,18 @@ static uint16_t buzzSeq;
 static int64_t buzzPressUs;
 static uint32_t buzzSentMs;
 static uint8_t buzzRetries;
+static int8_t hubRssi;
+
+// Burst test
+struct TestStats {
+  uint32_t sent, confirmed, lost, retried, retries;
+  uint32_t rttMinUs, rttMaxUs;
+  uint64_t rttSumUs;
+};
+static bool testRunning = false;
+static uint32_t testRemaining;
+static uint32_t testNextMs;
+static TestStats stats;
 
 static void sendStatus(MsgType type, const uint8_t *mac) {
   MsgStatus msg = {makeHeader(type, ++statusSeq), FW_VERSION, readBatteryMv()};
@@ -29,11 +42,98 @@ static void sendBuzz() {
   buzzSentMs = millis();
 }
 
+static void startBuzz(int64_t pressUs) {
+  buzzPending = true;
+  buzzSeq++;
+  buzzPressUs = pressUs;
+  buzzRetries = 0;
+  sendBuzz();
+}
+
+static void finishBuzz(bool confirmed, uint32_t rttUs) {
+  buzzPending = false;
+  if (!testRunning) {
+    if (confirmed) Serial.printf("buzz %u confirmed after %lu us, %u retries\n", buzzSeq, (unsigned long)rttUs, buzzRetries);
+    else Serial.printf("buzz %u lost\n", buzzSeq);
+    return;
+  }
+  stats.retries += buzzRetries;
+  if (buzzRetries) stats.retried++;
+  if (!confirmed) {
+    stats.lost++;
+    Serial.printf("test: press %lu lost\n", (unsigned long)stats.sent);
+    return;
+  }
+  stats.confirmed++;
+  stats.rttSumUs += rttUs;
+  if (rttUs < stats.rttMinUs) stats.rttMinUs = rttUs;
+  if (rttUs > stats.rttMaxUs) stats.rttMaxUs = rttUs;
+}
+
+static void endTest() {
+  testRunning = false;
+  Serial.printf("test done: sent %lu, confirmed %lu, lost %lu\n", (unsigned long)stats.sent,
+                (unsigned long)stats.confirmed, (unsigned long)stats.lost);
+  Serial.printf("  presses needing a retry %lu, retries total %lu\n", (unsigned long)stats.retried,
+                (unsigned long)stats.retries);
+  if (stats.confirmed) {
+    Serial.printf("  round trip us: min %lu, avg %lu, max %lu\n", (unsigned long)stats.rttMinUs,
+                  (unsigned long)(stats.rttSumUs / stats.confirmed), (unsigned long)stats.rttMaxUs);
+  }
+}
+
+static void runTest() {
+  if (!testRunning || buzzPending) return;
+  if (testRemaining == 0) {
+    endTest();
+    return;
+  }
+  if (!connected || (int32_t)(millis() - testNextMs) < 0) return;
+  testRemaining--;
+  stats.sent++;
+  testNextMs = millis() + TEST_PRESS_INTERVAL_MS + esp_random() % 20;  // jitter: two nodes drift apart
+  startBuzz(esp_timer_get_time());
+}
+
 static void disconnect() {
   Serial.println("hub lost, searching");
+  if (buzzPending) finishBuzz(false, 0);
   esp_now_del_peer(hubMac);
   connected = false;
-  buzzPending = false;
+}
+
+static void press(int64_t pressUs) {
+  if (testRunning) return;
+  if (connected) startBuzz(pressUs);
+  else Serial.println("press ignored, no hub");
+}
+
+static void handleCommand(char cmd, long arg) {
+  if (cmd == 'b') {
+    press(esp_timer_get_time());
+  } else if (cmd == 't') {
+    if (!connected) {
+      Serial.println("no hub, test not started");
+      return;
+    }
+    stats = {};
+    stats.rttMinUs = UINT32_MAX;
+    testRemaining = arg > 0 ? arg : TEST_DEFAULT_PRESSES;
+    testNextMs = millis();
+    buzzPending = false;
+    testRunning = true;
+    Serial.printf("test: %lu presses\n", (unsigned long)testRemaining);
+  } else if (cmd == 'x') {
+    if (testRunning) {
+      if (buzzPending) finishBuzz(false, 0);
+      endTest();
+    }
+  } else if (cmd == 's') {
+    if (connected) Serial.printf("node %s, hub %s, %d dBm\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi);
+    else Serial.printf("node %s, searching for hub\n", ownMac().c_str());
+  } else {
+    Serial.println("commands: b = press, t [n] = burst test, x = stop, s = status");
+  }
 }
 
 static void handlePacket(const RxPacket &p) {
@@ -43,6 +143,7 @@ static void handlePacket(const RxPacket &p) {
     if (h.type != MsgType::HelloAck || !addPeer(p.mac)) return;
     memcpy(hubMac, p.mac, 6);
     connected = true;
+    hubRssi = p.rssi;
     unanswered = 0;
     Serial.printf("connected to hub %s\n", macToString(hubMac).c_str());
     sendStatus(MsgType::Heartbeat, hubMac);
@@ -50,14 +151,14 @@ static void handlePacket(const RxPacket &p) {
   }
 
   if (memcmp(p.mac, hubMac, 6) != 0) return;
+  hubRssi = p.rssi;
 
   if (h.type == MsgType::HeartbeatAck) {
     unanswered = 0;
   } else if (h.type == MsgType::BuzzAck && buzzPending && h.seq == buzzSeq) {
-    buzzPending = false;
     unanswered = 0;
-    Serial.printf("buzz %u confirmed after %lld us, %u retries\n", buzzSeq,
-                  p.rxUs - buzzPressUs, buzzRetries);
+    ledFlash();
+    finishBuzz(true, p.rxUs - buzzPressUs);
   }
 }
 
@@ -72,17 +173,11 @@ void setup() {
 
 void loop() {
   int64_t pressUs;
-  if (button.pressed(pressUs)) {
-    if (connected) {
-      buzzPending = true;
-      buzzSeq++;
-      buzzPressUs = pressUs;
-      buzzRetries = 0;
-      sendBuzz();
-    } else {
-      Serial.println("press ignored, no hub");
-    }
-  }
+  if (button.pressed(pressUs)) press(pressUs);
+
+  char cmd;
+  long arg;
+  if (readCommand(cmd, arg)) handleCommand(cmd, arg);
 
   RxPacket p;
   while (radioReceive(p)) handlePacket(p);
@@ -92,8 +187,7 @@ void loop() {
       buzzRetries++;
       sendBuzz();
     } else {
-      buzzPending = false;
-      Serial.printf("buzz %u lost\n", buzzSeq);
+      finishBuzz(false, 0);
     }
   }
 
@@ -108,5 +202,9 @@ void loop() {
     }
   }
 
+  runTest();
+
+  Color searching = millis() % 1000 < 500 ? LED_RED : LED_OFF;
+  ledUpdate(connected ? LED_GREEN : searching);
   delay(1);
 }

@@ -1,4 +1,4 @@
-// Radio, button and battery helpers used by both roles.
+// Radio, button, battery, LED and serial helpers used by both roles.
 // Included by exactly one .cpp per build.
 #pragma once
 #include <Arduino.h>
@@ -16,6 +16,7 @@
 struct RxPacket {
   uint8_t mac[6];
   int64_t rxUs;
+  int8_t rssi;
   uint8_t len;
   uint8_t data[sizeof(MsgStatus)];  // largest message
 
@@ -34,6 +35,7 @@ static void onReceive(const esp_now_recv_info_t *info, const uint8_t *data, int 
   RxPacket p;
   memcpy(p.mac, info->src_addr, 6);
   p.rxUs = esp_timer_get_time();
+  p.rssi = info->rx_ctrl->rssi;
   p.len = len;
   memcpy(p.data, data, len);
   xQueueSend(rxQueue, &p, 0);
@@ -93,10 +95,11 @@ class Button {
  public:
   void begin() {
     pinMode(PIN_BUTTON, INPUT_PULLUP);
+    if (USE_BOOT_BUTTON) pinMode(PIN_BOOT_BUTTON, INPUT_PULLUP);
   }
 
   bool pressed(int64_t &pressUs) {
-    bool down = digitalRead(PIN_BUTTON) == LOW;
+    bool down = digitalRead(PIN_BUTTON) == LOW || (USE_BOOT_BUTTON && digitalRead(PIN_BOOT_BUTTON) == LOW);
     if (down) {
       releasedSinceMs = 0;
       if (!ready) return false;
@@ -124,10 +127,64 @@ static inline uint16_t readBatteryMv() {
   return sum / 8 * BATTERY_DIVIDER;
 }
 
+// ---------- status LED (bench test aid) ----------
+
+struct Color {
+  uint8_t r, g, b;
+};
+constexpr Color LED_OFF = {0, 0, 0};
+constexpr Color LED_RED = {20, 0, 0};
+constexpr Color LED_GREEN = {0, 12, 0};
+constexpr Color LED_WHITE = {6, 6, 6};
+constexpr Color LED_BLUE = {0, 0, 60};
+
+static uint32_t flashStartMs;
+static bool flashing = false;
+
+static void ledFlash() {
+  flashing = true;
+  flashStartMs = millis();
+}
+
+// Call from loop(): shows the base colour, or blue for a moment after ledFlash().
+static void ledUpdate(Color base) {
+  if (!USE_STATUS_LED) return;
+  if (flashing && millis() - flashStartMs >= 150) flashing = false;
+  Color c = flashing ? LED_BLUE : base;
+  static int32_t shown = -1;
+  int32_t value = (c.r << 16) | (c.g << 8) | c.b;
+  if (value == shown) return;
+  shown = value;
+  rgbLedWrite(PIN_STATUS_LED, c.r, c.g, c.b);
+}
+
 // ---------- serial ----------
 
+// Collects one line without blocking. Returns true for "<letter> [number]".
+static bool readCommand(char &cmd, long &arg) {
+  static char line[16];
+  static uint8_t len = 0;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c != '\n' && c != '\r') {
+      if (len < sizeof(line) - 1) line[len++] = c;
+      continue;
+    }
+    if (len == 0) continue;
+    line[len] = 0;
+    len = 0;
+    cmd = line[0];
+    arg = atol(line + 1);
+    return true;
+  }
+  return false;
+}
+
 static void serialBegin() {
+  Serial.setTxBufferSize(2048);
   Serial.begin(115200);
-  Serial.setTxTimeoutMs(0);  // never block when no PC is connected
+  // Wait at most 5 ms when the PC stops reading, then drop output.
+  // Not 0: in core 3.3.7 that underflows and blocks loop() once the buffer is full.
+  Serial.setTxTimeoutMs(5);
   delay(1000);               // give the USB serial port time to appear
 }

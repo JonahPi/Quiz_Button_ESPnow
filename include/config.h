@@ -7,9 +7,17 @@ constexpr uint16_t FW_VERSION = 1;
 // Radio
 constexpr uint8_t WIFI_CHANNEL = 6;
 
-// Pins (use the Dx names only: the GPIO numbers differ between C6 and S3)
-constexpr uint8_t PIN_BUTTON = D1;   // button to GND, 100k pull-up to 3V3
-constexpr uint8_t PIN_BATTERY = D0;  // 2x 200k divider from BAT+
+// Pins: GPIO numbers of the ESP32-S3 SuperMini (net names of the schematic in brackets)
+constexpr uint8_t PIN_BUTTON = 2;   // [D1] button to GND, internal pull-up
+constexpr uint8_t PIN_BATTERY = 1;  // [D0] 2x 200k divider from BAT+
+constexpr uint8_t PIN_BOOT_BUTTON = 0;  // on the SuperMini
+constexpr uint8_t PIN_STATUS_LED = 48;  // RGB LED on the SuperMini
+
+// Bench test aids (FSD 12.1)
+constexpr bool USE_BOOT_BUTTON = true;  // BOOT works like the buzzer button
+constexpr bool USE_STATUS_LED = true;   // switch off for battery use
+constexpr uint32_t TEST_PRESS_INTERVAL_MS = 100;
+constexpr uint16_t TEST_DEFAULT_PRESSES = 200;
 
 // Battery
 constexpr uint8_t BATTERY_DIVIDER = 2;
