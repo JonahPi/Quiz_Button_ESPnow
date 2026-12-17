@@ -11,6 +11,7 @@ static uint8_t hubMac[6];
 static uint16_t statusSeq = 0;
 static uint8_t unanswered = 0;  // heartbeats without ACK
 static uint32_t lastStatusMs = 0;
+static uint32_t activityMs = 0;  // last hub packet or own press
 
 static bool buzzPending = false;
 static uint16_t buzzSeq;
@@ -19,6 +20,7 @@ static uint32_t buzzSentMs;
 static uint8_t buzzRetries;
 static int8_t hubRssi;
 static PixelColor hubColor = PixelColor::Off;  // NeoPixel colour from the hub
+static bool registered = false;  // kept while the hub is lost, like the player slot
 
 // Burst test
 struct TestStats {
@@ -105,6 +107,7 @@ static void disconnect() {
 }
 
 static void press(int64_t pressUs) {
+  activityMs = millis();
   if (testRunning) return;
   if (connected) startBuzz(pressUs);
   else Serial.println("press ignored, no hub");
@@ -131,6 +134,7 @@ static void handleCommand(char cmd, long arg) {
       endTest();
     }
   } else if (cmd == 's') {
+    printStartReason();
     if (connected) Serial.printf("node %s, hub %s, %d dBm, pixel %d\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi, (int)hubColor);
     else Serial.printf("node %s, searching for hub\n", ownMac().c_str());
   } else {
@@ -145,6 +149,7 @@ static void handlePacket(const RxPacket &p) {
     if (h.type != MsgType::HelloAck || !addPeer(p.mac)) return;
     memcpy(hubMac, p.mac, 6);
     connected = true;
+    activityMs = millis();
     hubRssi = p.rssi;
     unanswered = 0;
     Serial.printf("connected to hub %s\n", macToString(hubMac).c_str());
@@ -154,11 +159,17 @@ static void handlePacket(const RxPacket &p) {
 
   if (memcmp(p.mac, hubMac, 6) != 0) return;
   hubRssi = p.rssi;
+  activityMs = millis();
 
   if (h.type == MsgType::State) {
     MsgState msg;
     memcpy(&msg, p.data, sizeof(msg));
     hubColor = msg.color;
+    registered = msg.registered;
+  } else if (h.type == MsgType::Sleep) {
+    radioSend(hubMac, makeHeader(MsgType::SleepAck, h.seq));
+    delay(50);  // let the ACK go out
+    deepSleep();
   } else if (h.type == MsgType::HeartbeatAck) {
     unanswered = 0;
   } else if (h.type == MsgType::BuzzAck && buzzPending && h.seq == buzzSeq) {
@@ -170,8 +181,8 @@ static void handlePacket(const RxPacket &p) {
 
 void setup() {
   serialBegin();
+  powerBegin();
   button.begin();
-  pixelBegin();
   radioBegin();
   addPeer(BROADCAST);
   buzzSeq = (uint16_t)esp_random();  // so the first buzz after a restart is not seen as a duplicate
@@ -211,10 +222,12 @@ void loop() {
 
   runTest();
 
+  // Only without a hub: with one, the hub decides for everybody.
+  if (!connected && millis() - activityMs >= SLEEP_IDLE_MS) deepSleep();
+
   Color searching = millis() % 1000 < 500 ? LED_RED : LED_OFF;
-  ledUpdate(connected ? LED_GREEN : searching);
   // NeoPixel: blinking red without a hub, otherwise what the hub says.
   PixelColor blink = millis() % 1000 < 500 ? PixelColor::Red : PixelColor::Off;
-  pixelShow(connected ? hubColor : blink);
+  ledsShow(connected ? hubColor : blink, registered, connected ? LED_GREEN : searching);
   delay(1);
 }

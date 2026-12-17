@@ -3,8 +3,11 @@
 #pragma once
 #include <Arduino.h>
 #include <WiFi.h>
+#include <driver/gpio.h>
+#include <driver/rtc_io.h>
 #include <esp_mac.h>
 #include <esp_now.h>
+#include <esp_sleep.h>
 #include <esp_timer.h>
 #include <esp_wifi.h>
 
@@ -129,12 +132,13 @@ static inline uint16_t readBatteryMv() {
   return sum / 8 * BATTERY_DIVIDER;
 }
 
-// ---------- status LED (bench test aid) ----------
+// ---------- LEDs ----------
 
 struct Color {
   uint8_t r, g, b;
 };
 constexpr Color LED_OFF = {0, 0, 0};
+// Onboard LED before registration (bench test aid)
 constexpr Color LED_RED = {20, 0, 0};
 constexpr Color LED_GREEN = {0, 12, 0};
 constexpr Color LED_WHITE = {6, 6, 6};
@@ -148,34 +152,94 @@ static void ledFlash() {
   flashStartMs = millis();
 }
 
-// Call from loop(): shows the base colour, or blue for a moment after ledFlash().
-static void ledUpdate(Color base) {
-  if (!USE_STATUS_LED) return;
+// Writes on a change, and now and then: the LED may have missed a value.
+class Led {
+ public:
+  explicit Led(uint8_t pin) : pin(pin) {}
+
+  void show(Color c) {
+    int32_t value = (c.r << 16) | (c.g << 8) | c.b;
+    if (value == shown && millis() - writtenMs < 500) return;
+    shown = value;
+    writtenMs = millis();
+    rgbLedWrite(pin, c.r, c.g, c.b);
+  }
+
+ private:
+  uint8_t pin;
+  int32_t shown = 0;
+  uint32_t writtenMs = 0;
+};
+
+// Call from loop(). A registered player's onboard LED shows the same as the
+// NeoPixel. Before that it shows idle, or blue for a moment after ledFlash().
+static void ledsShow(PixelColor color, bool registered, Color idle) {
+  static Led pixel(PIN_NEO_DATA);
+  static Led onboard(PIN_STATUS_LED);
   if (flashing && millis() - flashStartMs >= 150) flashing = false;
-  Color c = flashing ? LED_BLUE : base;
-  static int32_t shown = -1;
-  int32_t value = (c.r << 16) | (c.g << 8) | c.b;
-  if (value == shown) return;
-  shown = value;
-  rgbLedWrite(PIN_STATUS_LED, c.r, c.g, c.b);
+
+  Color c = {color == PixelColor::Red ? PIXEL_BRIGHTNESS : (uint8_t)0,
+             color == PixelColor::Green ? PIXEL_BRIGHTNESS : (uint8_t)0, 0};
+  pixel.show(c);
+  if (registered) onboard.show(c);
+  else onboard.show(!USE_STATUS_LED ? LED_OFF : flashing ? LED_BLUE : idle);
 }
 
-// ---------- NeoPixel ----------
+// ---------- power ----------
 
-static void pixelBegin() {
+static const uint8_t LED_PINS[] = {PIN_NEO_DATA, PIN_NEO_POWER, PIN_STATUS_LED};
+
+// Call first in setup(): releases what deepSleep() held and powers the NeoPixel.
+static void powerBegin() {
+  gpio_deep_sleep_hold_dis();
+  for (uint8_t pin : LED_PINS) gpio_hold_dis((gpio_num_t)pin);
+  rtc_gpio_deinit((gpio_num_t)PIN_BUTTON);
+  rtc_gpio_deinit((gpio_num_t)PIN_BOOT_BUTTON);
   pinMode(PIN_NEO_POWER, OUTPUT);
   digitalWrite(PIN_NEO_POWER, HIGH);
 }
 
-// Call from loop(). Rewrites now and then, the pixel may have missed a value.
-static void pixelShow(PixelColor color) {
-  static PixelColor shown = PixelColor::Off;
-  static uint32_t writtenMs = 0;
-  if (color == shown && millis() - writtenMs < 500) return;
-  shown = color;
-  writtenMs = millis();
-  rgbLedWrite(PIN_NEO_DATA, color == PixelColor::Red ? PIXEL_BRIGHTNESS : 0,
-              color == PixelColor::Green ? PIXEL_BRIGHTNESS : 0, 0);
+// Why the chip started, to tell a wake-up from a crash.
+static void printStartReason() {
+  uint64_t pins = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
+  Serial.printf("last start: reset reason %d, woken by pins 0x%llx\n", (int)esp_reset_reason(), pins);
+}
+
+// Switches all LEDs off and sleeps until the own button is pressed. Does not return.
+static void deepSleep() {
+  Serial.println("deep sleep, press the button to wake");
+  rgbLedWrite(PIN_NEO_DATA, 0, 0, 0);
+  rgbLedWrite(PIN_STATUS_LED, 0, 0, 0);
+  delay(2);  // let the LEDs latch
+  // Low and held: no NeoPixel power, and no noise that could light an LED.
+  for (uint8_t pin : LED_PINS) {
+    pinMode(pin, OUTPUT);
+    digitalWrite(pin, LOW);
+    gpio_hold_en((gpio_num_t)pin);
+  }
+  gpio_deep_sleep_hold_en();
+
+  uint64_t wakePins = 1ULL << PIN_BUTTON;
+  if (USE_BOOT_BUTTON) wakePins |= 1ULL << PIN_BOOT_BUTTON;
+
+  // A button that is still held would wake the chip at once.
+  uint32_t releasedMs = millis();
+  while (millis() - releasedMs < RELEASE_DEBOUNCE_MS) {
+    if (digitalRead(PIN_BUTTON) == LOW || (USE_BOOT_BUTTON && digitalRead(PIN_BOOT_BUTTON) == LOW)) releasedMs = millis();
+    delay(1);
+  }
+
+  // Keep the internal pull-up working during sleep (FSD 4.2).
+  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);
+  rtc_gpio_pullup_en((gpio_num_t)PIN_BUTTON);
+  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BUTTON);
+  if (USE_BOOT_BUTTON) {  // without it the pin may float low and wake the chip at once
+    rtc_gpio_pullup_en((gpio_num_t)PIN_BOOT_BUTTON);
+    rtc_gpio_pulldown_dis((gpio_num_t)PIN_BOOT_BUTTON);
+  }
+  esp_sleep_enable_ext1_wakeup_io(wakePins, ESP_EXT1_WAKEUP_ANY_LOW);
+  Serial.flush();
+  esp_deep_sleep_start();
 }
 
 // ---------- serial ----------

@@ -29,6 +29,7 @@
   <button id="newGame" disabled>New game</button>
   <button id="newPlayers" disabled>New players</button>
 </div>
+<div class="row"><button id="sleep" hidden disabled>Sleep all</button></div>
 
 <h2>Buzzer nodes</h2>
 <div id="devices"></div>
@@ -53,12 +54,21 @@ function connect() {
     if (soundOn && lastSeq !== null && state.seq !== lastSeq) Sound.play(state.event);
     lastSeq = state.seq;
     render();
+    if (state.event === 'sleep') {  // the hub does not close the connection itself
+      socket.onclose = null;
+      socket.close();
+      setOnline(false);
+      retry = setTimeout(connect, 3000);
+    }
   };
   socket.onclose = () => { setOnline(false); retry = setTimeout(connect, 1000); };
 }
 
 function setOnline(online) {
   $('offline').hidden = online;
+  $('offline').textContent = state && state.event === 'sleep'
+    ? 'Buzzers are asleep. Press each button to wake them.'
+    : 'Not connected to the hub, retrying…';
   if (!online) document.querySelectorAll('button:not(#sound), input').forEach(el => el.disabled = true);
 }
 
@@ -103,6 +113,8 @@ function render() {
   $('start').disabled = players.length < 2;
   $('newGame').disabled = s === 'REGISTRATION';
   $('newPlayers').disabled = false;
+  $('sleep').hidden = s !== 'GAME_OVER';
+  $('sleep').disabled = false;
   $('target').disabled = s !== 'REGISTRATION' && s !== 'GAME_OVER';
   if (document.activeElement !== $('target')) $('target').value = state.target;
 
@@ -132,6 +144,7 @@ function render() {
 for (const id of ['start', 'correct', 'wrong', 'cancel']) $(id).onclick = () => send(id);
 $('newGame').onclick = () => { if (confirm('Reset all scores and start a new game?')) send('newGame'); };
 $('newPlayers').onclick = () => { if (confirm('Remove all players and register again?')) send('newPlayers'); };
+$('sleep').onclick = () => { if (confirm('Put all buzzers into deep sleep? Players and scores are lost.')) send('sleep'); };
 $('target').onchange = () => send('setTarget', { value: Number($('target').value) || state.target });
 
 function soundLabel() {

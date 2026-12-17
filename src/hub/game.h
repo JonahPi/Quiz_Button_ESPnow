@@ -80,6 +80,8 @@ class Game {
     return PixelColor::Off;
   }
 
+  bool isPlayer(const uint8_t *mac) const { return find(mac) != 0; }
+
   // Commands that are invalid in the current state are ignored.
   void start() {
     if (state == GameState::Registration && count >= MIN_PLAYERS) arm("", true);
@@ -117,6 +119,16 @@ class Game {
     state = GameState::Registration;
     notify("");
   }
+
+  // Deep sleep is offered once a game has finished.
+  bool sleep() {
+    if (state != GameState::GameOver) return false;
+    notify("sleep");
+    return true;
+  }
+
+  // Idle timeout: valid in every state.
+  void idleSleep() { notify("sleep"); }
 
   void setTarget(int value) {
     if (state != GameState::Registration && state != GameState::GameOver) return;

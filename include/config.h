@@ -37,11 +37,19 @@ constexpr uint32_t AIR_TIME_US = 2000;  // node -> hub, estimate: not measured y
 constexpr uint32_t START_RED_MS = 1000;    // game start: red, presses do not count yet
 constexpr uint32_t START_GREEN_MS = 1000;  // then green, then off
 constexpr uint32_t STATE_INTERVAL_MS = 200;  // colour is repeated in case a packet is lost
-constexpr uint8_t PIXEL_BRIGHTNESS = 40;   // 0..255
+constexpr uint8_t PIXEL_BRIGHTNESS = 200;  // 0..255, NeoPixel and, for players, onboard LED
+
+// Deep sleep (FSD 5.1)
+// Hub: no press and no quizmaster command. Node: no hub and no own press.
+constexpr uint32_t SLEEP_IDLE_MINUTES = 30;
+constexpr uint32_t SLEEP_IDLE_MS = SLEEP_IDLE_MINUTES * 60 * 1000;
+constexpr uint32_t SLEEP_RETRY_MS = 50;
+constexpr uint32_t SLEEP_ACK_TIMEOUT_MS = 1000;
+constexpr uint32_t SLEEP_NOTICE_MS = 300;  // time for the web pages to get the notice
 
 // Bench test aids (FSD 12.1)
 constexpr bool USE_BOOT_BUTTON = true;  // BOOT works like the buzzer button
-constexpr bool USE_STATUS_LED = true;   // switch off for battery use
+constexpr bool USE_STATUS_LED = true;   // link colours until registered; switch off for battery use
 constexpr uint32_t TEST_PRESS_INTERVAL_MS = 100;
 constexpr uint16_t TEST_DEFAULT_PRESSES = 200;
 

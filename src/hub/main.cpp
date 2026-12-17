@@ -20,11 +20,15 @@ struct Node {
   uint32_t duplicates;  // retries of a press that had already arrived
   PixelColor pixel;     // last colour sent
   uint32_t pixelSentMs;
+  bool sleepAcked;
 };
 
 static Node nodes[MAX_NODES];
 static Button button;
 static Game game;
+static bool sleeping = false;  // telling the nodes to sleep
+static uint32_t sleepStartMs;
+static uint32_t activityMs = 0;  // last press or quizmaster command
 
 static Node *findOrAddNode(const uint8_t *mac) {
   Node *slot = nullptr;
@@ -54,7 +58,8 @@ static void reply(const Node &n, MsgType type, uint16_t seq) {
 
 static void handlePacket(const RxPacket &p) {
   MsgHeader h = p.header();
-  if (h.type != MsgType::Hello && h.type != MsgType::Heartbeat && h.type != MsgType::Buzz) return;
+  if (h.type != MsgType::Hello && h.type != MsgType::Heartbeat && h.type != MsgType::Buzz &&
+      h.type != MsgType::SleepAck) return;
 
   Node *n = findOrAddNode(p.mac);
   if (!n) return;
@@ -67,6 +72,11 @@ static void handlePacket(const RxPacket &p) {
     Serial.printf("node %s online, %d dBm\n", macToString(n->mac).c_str(), n->rssi);
   }
 
+  if (h.type == MsgType::SleepAck) {
+    n->sleepAcked = true;
+    return;
+  }
+
   if (h.type == MsgType::Buzz) {
     reply(*n, MsgType::BuzzAck, h.seq);  // always, the previous ACK may be lost
     if (n->hasBuzzed && n->lastBuzzSeq == h.seq) {
@@ -74,6 +84,7 @@ static void handlePacket(const RxPacket &p) {
       return;
     }
     n->presses++;
+    activityMs = millis();
     ledFlash();
     n->hasBuzzed = true;
     n->lastBuzzSeq = h.seq;
@@ -104,11 +115,34 @@ static void sendPixels() {
     if (color == n.pixel && millis() - n.pixelSentMs < STATE_INTERVAL_MS) continue;
     n.pixel = color;
     n.pixelSentMs = millis();
-    radioSend(n.mac, MsgState{makeHeader(MsgType::State, ++seq), color});
+    radioSend(n.mac, MsgState{makeHeader(MsgType::State, ++seq), color, game.isPlayer(n.mac)});
   }
 }
 
+static void startSleep() {
+  sleeping = true;
+  sleepStartMs = millis();
+  for (Node &n : nodes) n.sleepAcked = false;
+}
+
+// Sends SLEEP until every online node has answered or the time is up, then sleeps.
+static void runSleep() {
+  static uint32_t sentMs = 0;
+  static uint16_t seq = 0;
+  bool waiting = false;
+  bool resend = millis() - sentMs >= SLEEP_RETRY_MS;
+  for (const Node &n : nodes) {
+    if (!n.used || !n.online || n.sleepAcked) continue;
+    waiting = true;
+    if (resend) reply(n, MsgType::Sleep, ++seq);
+  }
+  if (resend) sentMs = millis();
+  uint32_t elapsed = millis() - sleepStartMs;
+  if (elapsed >= SLEEP_NOTICE_MS && (!waiting || elapsed >= SLEEP_ACK_TIMEOUT_MS)) deepSleep();
+}
+
 static void hubPress(int64_t pressUs) {
+  activityMs = millis();
   ledFlash();
   game.press(nullptr, pressUs);
   Serial.printf("BUZZ hub button, press time %lld us\n", pressUs);
@@ -161,9 +195,11 @@ static String stateJson() {
 }
 
 static void gameCommand(const char *json) {
+  if (sleeping) return;
   JsonDocument doc;
   if (deserializeJson(doc, json)) return;
   const char *cmd = doc["cmd"] | "";
+  activityMs = millis();
   if (!strcmp(cmd, "start")) game.start();
   else if (!strcmp(cmd, "correct")) game.correct();
   else if (!strcmp(cmd, "wrong")) game.wrong();
@@ -172,9 +208,11 @@ static void gameCommand(const char *json) {
   else if (!strcmp(cmd, "newPlayers")) game.newPlayers();
   else if (!strcmp(cmd, "setTarget")) game.setTarget(doc["value"] | (int)game.target);
   else if (!strcmp(cmd, "setName")) game.setName(doc["id"] | 0, doc["name"].as<const char *>());
+  else if (!strcmp(cmd, "sleep") && game.sleep()) startSleep();
 }
 
 static void printStatus() {
+  printStartReason();
   Serial.printf("hub %s, channel %u, up %lu s\n", ownMac().c_str(), WIFI_CHANNEL, millis() / 1000);
   for (const Node &n : nodes) {
     if (!n.used) continue;
@@ -202,8 +240,8 @@ static void handleCommand(char cmd, const char *line) {
 
 void setup() {
   serialBegin();
+  powerBegin();
   button.begin();
-  pixelBegin();
   radioBegin(WIFI_AP_STA);
   webBegin();
   Serial.printf("hub %s, fw %u, channel %u\n", ownMac().c_str(), FW_VERSION, WIFI_CHANNEL);
@@ -234,6 +272,12 @@ void loop() {
 
   game.update();
 
+  if (!sleeping && millis() - activityMs >= SLEEP_IDLE_MS) {
+    Serial.println("idle, going to sleep");
+    game.idleSleep();
+    startSleep();
+  }
+
   if (webClientJoined) {
     webClientJoined = false;
     game.changed = true;
@@ -246,8 +290,11 @@ void loop() {
   }
   ws.cleanupClients();
 
-  sendPixels();
-  pixelShow(game.pixel(nullptr));
-  ledUpdate(LED_WHITE);
+  if (sleeping) {
+    runSleep();
+  } else {
+    sendPixels();
+    ledsShow(game.pixel(nullptr), game.isPlayer(nullptr), LED_WHITE);
+  }
   delay(1);
 }

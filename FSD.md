@@ -1,7 +1,7 @@
 # QuizEspNow – Functional Specification (FSD)
 
-Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep and `/board` open**
-Date: 2026-12-11
+Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep on command tested with 1 hub + 1 node on USB (2026-12-18): all LEDs dark, wake by button; idle sleep implemented (30 min), **not yet uploaded to the buzzers** (14.2); low-battery sleep and `/board` open**
+Date: 2026-12-18
 
 ---
 
@@ -192,7 +192,7 @@ There is no on/off switch: "off" means deep sleep.
 
 | Trigger | Behaviour |
 |---|---|
-| **Sleep all** on `/master` (with confirmation) | hub sends `SLEEP` to all nodes, waits for their `SLEEP_ACK` (max. 1 s), informs the web pages, then sleeps itself |
+| **Sleep all** on `/master`, offered once a game has finished (`GAME_OVER`), with confirmation | hub sends `SLEEP` to all nodes, waits for their `SLEEP_ACK` (max. 1 s), informs the web pages, then sleeps itself |
 | Idle time elapsed (default 30 min) | same sequence, started by the hub. Idle = no press on **any** buzzer and no quizmaster command |
 | Node without hub | a node that has had no hub contact and no press of its own for the idle time sleeps on its own |
 | Battery below 3.3 V | the device sleeps to protect the cell |
@@ -200,6 +200,8 @@ There is no on/off switch: "off" means deep sleep.
 - The idle time is set in the code: `SLEEP_IDLE_MINUTES` in `include/config.h` (default 30). Hub and nodes use the same value, so reflash all of them after a change.
 - The timer is system-wide, so a running game never loses a single quiet player.
 - A node that misses `SLEEP` goes to sleep through the "node without hub" rule.
+
+Before sleeping, all LEDs (NeoPixel and onboard RGB LED) are switched off, and their pins are held low during sleep.
 
 **Waking up**
 - Only by pressing the device's **own** button. The web page cannot wake anything, and one buzzer cannot wake another.
@@ -237,7 +239,7 @@ Packets with an unknown magic number or version are ignored.
 | `BUZZ_ACK` | hub → node | sequence number | confirms delivery, not that the player won |
 | `SLEEP` | hub → node | – | retried until `SLEEP_ACK` or 1 s |
 | `SLEEP_ACK` | node → hub | – | node then enters deep sleep |
-| `STATE` | hub → node | NeoPixel colour (off, red, green) | sent on every change, repeated every 200 ms, no ACK |
+| `STATE` | hub → node | NeoPixel colour (off, red, green), node is a registered player | sent on every change, repeated every 200 ms, no ACK |
 
 - The hub marks a node **offline** after 6 s without a packet.
 - Duplicate `BUZZ` packets (same MAC and sequence number) are ignored.
@@ -287,6 +289,8 @@ To tell the physical buzzers apart without feedback, label or colour them, or le
 
 The hub decides the colour of every buzzer, including its own.
 
+Brightness is 200 of 255 (`PIXEL_BRIGHTNESS`). Once a buzzer is registered as a player, its onboard RGB LED always shows the same as the NeoPixel.
+
 ### 9.1 Player names
 - As soon as a player registers, `/master` shows a name field for them.
 - The default name is the player number (`1` to `5`). An empty entry restores it.
@@ -308,7 +312,7 @@ The hub decides the colour of every buzzer, including its own.
 | `BUZZED` | one player may answer, all presses ignored | Correct, Wrong or Cancel |
 | `GAME_OVER` | winner shown | New game → `ARMED` |
 
-**Sleep all** and the idle timeout are valid in every state (see 5.1).
+**Sleep all** is valid in `GAME_OVER`, the idle timeout in every state (see 5.1).
 
 **New players** returns to `REGISTRATION` from any state. **New game** resets all scores and goes to `ARMED` with the same players, from any state except `REGISTRATION`.
 
@@ -349,7 +353,7 @@ The hub decides the colour of every buzzer, including its own.
 Several browsers may be connected at the same time; all show the same state.
 
 ### 11.2 Sounds
-Synthesized with the Web Audio API (no audio files) in `data/sounds.js`: buzz (first press), correct (victory jingle), wrong (loser jingle), winner (fanfare).
+Synthesized with the Web Audio API (no audio files) in `data/sounds.js`: buzz (first press, one deep note), correct (victory jingle), wrong (loser jingle), winner (fanfare).
 Played by `/master` for now, after the first tap on the page (switchable). `/board` will use the same file and add player registered.
 
 ### 11.3 WebSocket (`/ws`, JSON)
@@ -408,7 +412,7 @@ A bare SuperMini on USB is enough to check the communication. First set: **1 hub
 - If a board does not show up on USB, hold BOOT while plugging it in. After flashing it may stay in the bootloader: press reset or plug it in again.
 
 - The BOOT button works like the buzzer button (`USE_BOOT_BUTTON` in `config.h`).
-- The onboard RGB LED shows the link (`USE_STATUS_LED`): node blinks red while searching, shines green when connected, flashes blue when the hub confirms a press. The hub shines white, and flashes blue on a press. This is a test aid, to be switched off for battery use.
+- Until the buzzer is registered, the onboard RGB LED shows the link (`USE_STATUS_LED`): node blinks red while searching, shines green when connected, flashes blue when the hub confirms a press. The hub shines white, and flashes blue on a press. This is a test aid, to be switched off for battery use. After registration it follows the NeoPixel (9.0).
 - Without the divider, the reported battery voltage is meaningless.
 - Serial commands (115200 baud, one per line):
 
@@ -478,6 +482,14 @@ Test set, three bare SuperMini boards on channel 6:
 - Check the battery pad polarity and charge behaviour of the SuperMini (section 5) before connecting a battery.
 - Check the button on `D1`, the battery voltage reading on `D0`, and later wake-up from deep sleep.
 - The schematic names two headers `H3` (BatSrc and BatEsp): renumber one in the next revision.
+
+### 14.2 Open items (2026-12-18)
+
+- [ ] **Upload the new firmware** (with the 30 min idle timer) to both buzzers: `.\tools\build.ps1 hub COM12` (hub, MAC `1C:29:04:C7:9B:64`) and `.\tools\build.ps1 node COM11` (node, MAC `1C:29:04:C8:2F:F0`). Check the COM ports first. Wake a sleeping board with its button before flashing.
+- [ ] Test both idle rules, for example with `SLEEP_IDLE_MINUTES = 1` temporarily: the hub sleeps with all nodes; a node without a hub sleeps on its own; presses keep them awake.
+
+The buzzers still run the build without the idle timer: **Sleep all** works (tested), but nothing sleeps by itself.
+The roles of the two boards are swapped compared with the M1 test set (14.1).
 
 ## 15. Confirmed details
 

@@ -34,12 +34,10 @@ const Sound = (() => {
   }
 
   const SOUNDS = {
-    // Game show buzzer bell: two bright notes that ring out.
+    // Game show buzzer bell: one deep note that rings out.
     buzz() {
-      for (const [start, freq] of [[0, 659], [0.14, 880]]) {
-        tone(start, 0.7, freq, 'square', 0.25);
-        tone(start, 0.7, freq * 2, 'sine', 0.2);
-      }
+      tone(0, 0.7, 330, 'square', 0.25);
+      tone(0, 0.7, 660, 'sine', 0.2);  // overtone, keeps it audible on small speakers
     },
     // Victory: rising C major run and a held chord.
     correct() {
