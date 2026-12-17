@@ -1,7 +1,9 @@
-// Hub firmware, milestone M1: answer nodes, track presence, log presses.
-// Serial commands (FSD 12.1): b = simulated press, s = status, r = reset counters.
-// Game logic and arbitration follow in M2, the access point in M3.
+// Hub firmware: answer nodes, track presence, run the game and serve the web pages.
+// Serial commands (FSD 12.1): b = simulated press, s = status, r = reset counters,
+// {"cmd":...} = the same command a web page sends.
 #include "common.h"
+#include "game.h"
+#include "web.h"
 
 constexpr int MAX_NODES = 8;
 
@@ -16,10 +18,13 @@ struct Node {
   int8_t rssi;
   uint32_t presses;
   uint32_t duplicates;  // retries of a press that had already arrived
+  PixelColor pixel;     // last colour sent
+  uint32_t pixelSentMs;
 };
 
 static Node nodes[MAX_NODES];
 static Button button;
+static Game game;
 
 static Node *findOrAddNode(const uint8_t *mac) {
   Node *slot = nullptr;
@@ -58,6 +63,7 @@ static void handlePacket(const RxPacket &p) {
   n->rssi = p.rssi;
   if (!n->online) {
     n->online = true;
+    game.changed = true;
     Serial.printf("node %s online, %d dBm\n", macToString(n->mac).c_str(), n->rssi);
   }
 
@@ -73,6 +79,7 @@ static void handlePacket(const RxPacket &p) {
     n->lastBuzzSeq = h.seq;
     MsgBuzz msg;
     memcpy(&msg, p.data, sizeof(msg));
+    game.press(n->mac, p.rxUs - msg.pressAgeUs - AIR_TIME_US);
     Serial.printf("BUZZ %s seq %u, press age %lu us, press time %lld us, %d dBm\n", macToString(n->mac).c_str(),
                   h.seq, (unsigned long)msg.pressAgeUs, p.rxUs - msg.pressAgeUs, p.rssi);
     return;
@@ -88,9 +95,83 @@ static void handlePacket(const RxPacket &p) {
   }
 }
 
+// Sends each node its NeoPixel colour on every change, and repeats it.
+static void sendPixels() {
+  static uint16_t seq = 0;
+  for (Node &n : nodes) {
+    if (!n.used || !n.online) continue;
+    PixelColor color = game.pixel(n.mac);
+    if (color == n.pixel && millis() - n.pixelSentMs < STATE_INTERVAL_MS) continue;
+    n.pixel = color;
+    n.pixelSentMs = millis();
+    radioSend(n.mac, MsgState{makeHeader(MsgType::State, ++seq), color});
+  }
+}
+
 static void hubPress(int64_t pressUs) {
   ledFlash();
+  game.press(nullptr, pressUs);
   Serial.printf("BUZZ hub button, press time %lld us\n", pressUs);
+}
+
+static Node *findNode(const uint8_t *mac) {
+  for (Node &n : nodes) {
+    if (n.used && memcmp(n.mac, mac, 6) == 0) return &n;
+  }
+  return nullptr;
+}
+
+// The full state, as sent to the web pages (FSD 11.3).
+static String stateJson() {
+  JsonDocument doc;
+  doc["type"] = "state";
+  doc["state"] = game.stateName();
+  doc["target"] = game.target;
+  doc["buzzed"] = game.state == GameState::Arbitrating ? 0 : game.buzzed;  // not decided yet
+  doc["event"] = game.event;
+  doc["seq"] = game.seq;
+  doc["lowBatteryMv"] = LOW_BATTERY_MV;
+
+  JsonArray players = doc["players"].to<JsonArray>();
+  for (uint8_t i = 0; i < game.count; i++) {
+    const Player &p = game.players[i];
+    const Node *n = p.isHub ? nullptr : findNode(p.mac);
+    JsonObject o = players.add<JsonObject>();
+    o["id"] = i + 1;
+    o["name"] = p.name[0] ? String(p.name) : String(i + 1);
+    o["score"] = p.score;
+    o["hub"] = p.isHub;
+    o["online"] = p.isHub || (n && n->online);
+    o["batteryMv"] = p.isHub ? readBatteryMv() : n ? n->batteryMv : 0;
+  }
+
+  // Every known node, registered or not.
+  JsonArray devices = doc["devices"].to<JsonArray>();
+  for (const Node &n : nodes) {
+    if (!n.used) continue;
+    JsonObject o = devices.add<JsonObject>();
+    o["mac"] = macToString(n.mac);
+    o["online"] = n.online;
+    o["batteryMv"] = n.batteryMv;
+  }
+
+  String out;
+  serializeJson(doc, out);
+  return out;
+}
+
+static void gameCommand(const char *json) {
+  JsonDocument doc;
+  if (deserializeJson(doc, json)) return;
+  const char *cmd = doc["cmd"] | "";
+  if (!strcmp(cmd, "start")) game.start();
+  else if (!strcmp(cmd, "correct")) game.correct();
+  else if (!strcmp(cmd, "wrong")) game.wrong();
+  else if (!strcmp(cmd, "cancel")) game.cancel();
+  else if (!strcmp(cmd, "newGame")) game.newGame();
+  else if (!strcmp(cmd, "newPlayers")) game.newPlayers();
+  else if (!strcmp(cmd, "setTarget")) game.setTarget(doc["value"] | (int)game.target);
+  else if (!strcmp(cmd, "setName")) game.setName(doc["id"] | 0, doc["name"].as<const char *>());
 }
 
 static void printStatus() {
@@ -101,10 +182,13 @@ static void printStatus() {
                   n.online ? "online" : "OFFLINE", n.rssi, n.batteryMv, (unsigned long)n.presses,
                   (unsigned long)n.duplicates);
   }
+  Serial.println(stateJson());
 }
 
-static void handleCommand(char cmd) {
-  if (cmd == 'b') {
+static void handleCommand(char cmd, const char *line) {
+  if (cmd == '{') {
+    gameCommand(line);
+  } else if (cmd == 'b') {
     hubPress(esp_timer_get_time());
   } else if (cmd == 's') {
     printStatus();
@@ -112,14 +196,16 @@ static void handleCommand(char cmd) {
     for (Node &n : nodes) n.presses = n.duplicates = 0;
     Serial.println("counters reset");
   } else {
-    Serial.println("commands: b = press, s = status, r = reset counters");
+    Serial.println("commands: b = press, s = status, r = reset counters, {\"cmd\":...}");
   }
 }
 
 void setup() {
   serialBegin();
   button.begin();
-  radioBegin();
+  pixelBegin();
+  radioBegin(WIFI_AP_STA);
+  webBegin();
   Serial.printf("hub %s, fw %u, channel %u\n", ownMac().c_str(), FW_VERSION, WIFI_CHANNEL);
 }
 
@@ -129,7 +215,8 @@ void loop() {
 
   char cmd;
   long arg;
-  if (readCommand(cmd, arg)) handleCommand(cmd);
+  const char *line;
+  if (readCommand(cmd, arg, &line)) handleCommand(cmd, line);
 
   RxPacket p;
   while (radioReceive(p)) handlePacket(p);
@@ -137,10 +224,30 @@ void loop() {
   for (Node &n : nodes) {
     if (n.used && n.online && millis() - n.lastSeenMs > NODE_OFFLINE_MS) {
       n.online = false;
+      game.changed = true;
       Serial.printf("node %s offline\n", macToString(n.mac).c_str());
     }
   }
 
+  WebCommand web;
+  while (webReceive(web)) gameCommand(web.json);
+
+  game.update();
+
+  if (webClientJoined) {
+    webClientJoined = false;
+    game.changed = true;
+  }
+  if (game.changed) {
+    game.changed = false;
+    String json = stateJson();
+    ws.textAll(json);
+    Serial.println(json);
+  }
+  ws.cleanupClients();
+
+  sendPixels();
+  pixelShow(game.pixel(nullptr));
   ledUpdate(LED_WHITE);
   delay(1);
 }

@@ -15,8 +15,10 @@ enum class MsgType : uint8_t {
   BuzzAck,
   Sleep,     // M2
   SleepAck,  // M2
-  State      // reserved for v2 (NeoPixel)
+  State      // hub -> node: NeoPixel colour
 };
+
+enum class PixelColor : uint8_t { Off, Red, Green };
 
 struct __attribute__((packed)) MsgHeader {
   uint32_t magic;
@@ -37,6 +39,11 @@ struct __attribute__((packed)) MsgBuzz {
   uint32_t pressAgeUs;  // time since the press, updated on every retry
 };
 
+struct __attribute__((packed)) MsgState {
+  MsgHeader header;
+  PixelColor color;
+};
+
 inline MsgHeader makeHeader(MsgType type, uint16_t seq) {
   return {PROTO_MAGIC, PROTO_VERSION, type, seq};
 }
@@ -47,6 +54,7 @@ inline size_t msgLength(MsgType type) {
     case MsgType::Hello:
     case MsgType::Heartbeat: return sizeof(MsgStatus);
     case MsgType::Buzz: return sizeof(MsgBuzz);
+    case MsgType::State: return sizeof(MsgState);
     case MsgType::HelloAck:
     case MsgType::HeartbeatAck:
     case MsgType::BuzzAck:

@@ -50,11 +50,12 @@ static bool addPeer(const uint8_t *mac) {
   return esp_now_add_peer(&peer) == ESP_OK;
 }
 
-static void radioBegin() {
+static void radioBegin(wifi_mode_t mode = WIFI_STA) {
   rxQueue = xQueueCreate(16, sizeof(RxPacket));
-  WiFi.mode(WIFI_STA);
+  WiFi.mode(mode);
   while (!WiFi.STA.started()) delay(10);
   WiFi.setSleep(false);
+  WiFi.setTxPower(WIFI_TX_POWER);
   esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
   if (esp_now_init() != ESP_OK) {
     Serial.println("ESP-NOW init failed, restarting");
@@ -122,6 +123,7 @@ class Button {
 // ---------- battery ----------
 
 static inline uint16_t readBatteryMv() {
+  if (!BATTERY_MONITOR) return 0;  // 0 = unknown
   uint32_t sum = 0;
   for (int i = 0; i < 8; i++) sum += analogReadMilliVolts(PIN_BATTERY);
   return sum / 8 * BATTERY_DIVIDER;
@@ -158,11 +160,30 @@ static void ledUpdate(Color base) {
   rgbLedWrite(PIN_STATUS_LED, c.r, c.g, c.b);
 }
 
+// ---------- NeoPixel ----------
+
+static void pixelBegin() {
+  pinMode(PIN_NEO_POWER, OUTPUT);
+  digitalWrite(PIN_NEO_POWER, HIGH);
+}
+
+// Call from loop(). Rewrites now and then, the pixel may have missed a value.
+static void pixelShow(PixelColor color) {
+  static PixelColor shown = PixelColor::Off;
+  static uint32_t writtenMs = 0;
+  if (color == shown && millis() - writtenMs < 500) return;
+  shown = color;
+  writtenMs = millis();
+  rgbLedWrite(PIN_NEO_DATA, color == PixelColor::Red ? PIXEL_BRIGHTNESS : 0,
+              color == PixelColor::Green ? PIXEL_BRIGHTNESS : 0, 0);
+}
+
 // ---------- serial ----------
 
-// Collects one line without blocking. Returns true for "<letter> [number]".
-static bool readCommand(char &cmd, long &arg) {
-  static char line[16];
+// Collects one line without blocking. Returns true for "<letter> [number]";
+// line points to the whole text.
+static bool readCommand(char &cmd, long &arg, const char **text = nullptr) {
+  static char line[160];
   static uint8_t len = 0;
   while (Serial.available()) {
     char c = Serial.read();
@@ -175,6 +196,7 @@ static bool readCommand(char &cmd, long &arg) {
     len = 0;
     cmd = line[0];
     arg = atol(line + 1);
+    if (text) *text = line;
     return true;
   }
   return false;

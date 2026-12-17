@@ -18,6 +18,7 @@ static int64_t buzzPressUs;
 static uint32_t buzzSentMs;
 static uint8_t buzzRetries;
 static int8_t hubRssi;
+static PixelColor hubColor = PixelColor::Off;  // NeoPixel colour from the hub
 
 // Burst test
 struct TestStats {
@@ -100,6 +101,7 @@ static void disconnect() {
   if (buzzPending) finishBuzz(false, 0);
   esp_now_del_peer(hubMac);
   connected = false;
+  hubColor = PixelColor::Off;
 }
 
 static void press(int64_t pressUs) {
@@ -129,7 +131,7 @@ static void handleCommand(char cmd, long arg) {
       endTest();
     }
   } else if (cmd == 's') {
-    if (connected) Serial.printf("node %s, hub %s, %d dBm\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi);
+    if (connected) Serial.printf("node %s, hub %s, %d dBm, pixel %d\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi, (int)hubColor);
     else Serial.printf("node %s, searching for hub\n", ownMac().c_str());
   } else {
     Serial.println("commands: b = press, t [n] = burst test, x = stop, s = status");
@@ -153,7 +155,11 @@ static void handlePacket(const RxPacket &p) {
   if (memcmp(p.mac, hubMac, 6) != 0) return;
   hubRssi = p.rssi;
 
-  if (h.type == MsgType::HeartbeatAck) {
+  if (h.type == MsgType::State) {
+    MsgState msg;
+    memcpy(&msg, p.data, sizeof(msg));
+    hubColor = msg.color;
+  } else if (h.type == MsgType::HeartbeatAck) {
     unanswered = 0;
   } else if (h.type == MsgType::BuzzAck && buzzPending && h.seq == buzzSeq) {
     unanswered = 0;
@@ -165,6 +171,7 @@ static void handlePacket(const RxPacket &p) {
 void setup() {
   serialBegin();
   button.begin();
+  pixelBegin();
   radioBegin();
   addPeer(BROADCAST);
   buzzSeq = (uint16_t)esp_random();  // so the first buzz after a restart is not seen as a duplicate
@@ -206,5 +213,8 @@ void loop() {
 
   Color searching = millis() % 1000 < 500 ? LED_RED : LED_OFF;
   ledUpdate(connected ? LED_GREEN : searching);
+  // NeoPixel: blinking red without a hub, otherwise what the hub says.
+  PixelColor blink = millis() % 1000 < 500 ? PixelColor::Red : PixelColor::Off;
+  pixelShow(connected ? hubColor : blink);
   delay(1);
 }

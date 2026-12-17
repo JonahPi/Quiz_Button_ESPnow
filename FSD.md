@@ -1,6 +1,6 @@
 # QuizEspNow – Functional Specification (FSD)
 
-Status: **M1 done on bare boards (results in 14.1) – on hold until the PCBs arrive**
+Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep and `/board` open**
 Date: 2026-12-11
 
 ---
@@ -219,6 +219,7 @@ There is no on/off switch: "off" means deep sleep.
 - The hub opens a WPA2 access point: SSID `QuizHub`, password set in a config header, address `192.168.4.1`.
 - **Fixed Wi-Fi channel** (default 6, config constant). Access point and ESP-NOW share it, and all nodes use it.
 - Wi-Fi power save is disabled on all devices.
+- Transmit power is limited to 8.5 dBm (`WIFI_TX_POWER`): at full power the SuperMini boards with button and NeoPixel wired could not reach each other (2026-12-17). Check the range with this setting.
 - "No internet" warning when a phone or laptop joins: choose "stay connected".
 
 ## 7. ESP-NOW protocol (`protocol.h`, shared)
@@ -236,7 +237,7 @@ Packets with an unknown magic number or version are ignored.
 | `BUZZ_ACK` | hub → node | sequence number | confirms delivery, not that the player won |
 | `SLEEP` | hub → node | – | retried until `SLEEP_ACK` or 1 s |
 | `SLEEP_ACK` | node → hub | – | node then enters deep sleep |
-| `STATE` | hub → node | LED state | **reserved for v2** (NeoPixel) |
+| `STATE` | hub → node | NeoPixel colour (off, red, green) | sent on every change, repeated every 200 ms, no ACK |
 
 - The hub marks a node **offline** after 6 s without a packet.
 - Duplicate `BUZZ` packets (same MAC and sequence number) are ignored.
@@ -273,6 +274,18 @@ No clock synchronisation is needed. The target is a fairness error below 5 ms.
 8. A node that loses connection or restarts keeps its player slot and score, recognised by its MAC address. No new players can join a running game.
 
 To tell the physical buzzers apart without feedback, label or colour them, or let players register in colour order.
+
+### 9.0 NeoPixel
+
+| Situation | NeoPixel |
+|---|---|
+| Node without hub | blinks red |
+| **Start game** and **New game** | 1 s red, 1 s green, then off. Presses count from the green light on |
+| Fastest press | green until the verdict |
+| Slower press in the same round | red until the verdict |
+| Otherwise | off |
+
+The hub decides the colour of every buzzer, including its own.
 
 ### 9.1 Player names
 - As soon as a player registers, `/master` shows a name field for them.
@@ -336,8 +349,8 @@ To tell the physical buzzers apart without feedback, label or colour them, or le
 Several browsers may be connected at the same time; all show the same state.
 
 ### 11.2 Sounds
-Played by `/board` only, synthesized with the Web Audio API (no audio files):
-player registered, buzz, correct, wrong, winner.
+Synthesized with the Web Audio API (no audio files) in `data/sounds.js`: buzz (first press), correct (victory jingle), wrong (loser jingle), winner (fanfare).
+Played by `/master` for now, after the first tap on the page (switchable). `/board` will use the same file and add player registered.
 
 ### 11.3 WebSocket (`/ws`, JSON)
 
@@ -406,6 +419,7 @@ A bare SuperMini on USB is enough to check the communication. First set: **1 hub
 | `x` | node | stop the burst test |
 | `s` | node, hub | status: link, signal strength; on the hub also the presses and duplicates per node |
 | `r` | hub | reset the counters |
+| `{"cmd":...}` | hub | same command as a web page sends (11.3) |
 
 ## 13. Acceptance criteria (v1)
 
@@ -470,7 +484,7 @@ Test set, three bare SuperMini boards on channel 6:
 1. **5 players** means one hub buzzer plus up to **4** nodes.
 2. All buzzers use the ESP32-S3 SuperMini.
 3. The hub buzzer is **battery powered** (USB also possible).
-4. **Sounds play on the laptop** only; the phone is silent.
+4. **Sounds** play on the quizmaster page until `/board` exists; then on the laptop (decide whether the phone stays on).
 5. **Cancel** button in the game controls.
 6. Build tool is **Arduino CLI** for now (see section 12); PlatformIO once there is disk space.
 7. The idle time is **system-wide** (any buzzer or quizmaster command resets it), not per buzzer; default 30 min, configurable in the code.

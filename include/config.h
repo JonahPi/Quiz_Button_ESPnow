@@ -1,17 +1,43 @@
 // Settings shared by hub and nodes. Reflash ALL buzzers after changing them.
 #pragma once
 #include <Arduino.h>
+#include <WiFi.h>
 
 constexpr uint16_t FW_VERSION = 1;
 
 // Radio
 constexpr uint8_t WIFI_CHANNEL = 6;
+// Many SuperMini boards cannot transmit properly at full power (antenna design).
+constexpr wifi_power_t WIFI_TX_POWER = WIFI_POWER_8_5dBm;
 
 // Pins: GPIO numbers of the ESP32-S3 SuperMini (net names of the schematic in brackets)
 constexpr uint8_t PIN_BUTTON = 2;   // [D1] button to GND, internal pull-up
 constexpr uint8_t PIN_BATTERY = 1;  // [D0] 2x 200k divider from BAT+
+constexpr uint8_t PIN_NEO_POWER = 4;  // [D3] high = NeoPixel powered
+constexpr uint8_t PIN_NEO_DATA = 13;  // [D10] NeoPixel data
 constexpr uint8_t PIN_BOOT_BUTTON = 0;  // on the SuperMini
 constexpr uint8_t PIN_STATUS_LED = 48;  // RGB LED on the SuperMini
+
+// Access point (FSD 6). The password needs at least 8 characters.
+constexpr const char *AP_SSID = "QuizHub";
+constexpr const char *AP_PASSWORD = "quizbuzzer";
+
+// Game (FSD 8-10)
+constexpr uint8_t MIN_PLAYERS = 2;
+constexpr uint8_t MAX_PLAYERS = 5;
+constexpr uint8_t TARGET_DEFAULT = 5;
+constexpr uint8_t TARGET_MIN = 1;
+constexpr uint8_t TARGET_MAX = 20;
+constexpr uint8_t NAME_MAX_CHARS = 12;
+constexpr uint8_t NAME_MAX_BYTES = NAME_MAX_CHARS * 4;  // UTF-8
+constexpr uint32_t ARBITRATION_MS = 30;
+constexpr uint32_t AIR_TIME_US = 2000;  // node -> hub, estimate: not measured yet
+
+// NeoPixel
+constexpr uint32_t START_RED_MS = 1000;    // game start: red, presses do not count yet
+constexpr uint32_t START_GREEN_MS = 1000;  // then green, then off
+constexpr uint32_t STATE_INTERVAL_MS = 200;  // colour is repeated in case a packet is lost
+constexpr uint8_t PIXEL_BRIGHTNESS = 40;   // 0..255
 
 // Bench test aids (FSD 12.1)
 constexpr bool USE_BOOT_BUTTON = true;  // BOOT works like the buzzer button
@@ -20,7 +46,9 @@ constexpr uint32_t TEST_PRESS_INTERVAL_MS = 100;
 constexpr uint16_t TEST_DEFAULT_PRESSES = 200;
 
 // Battery
+constexpr bool BATTERY_MONITOR = false;  // set true once the voltage divider is fitted
 constexpr uint8_t BATTERY_DIVIDER = 2;
+constexpr uint16_t LOW_BATTERY_MV = 3500;
 
 // Button
 constexpr uint32_t RELEASE_DEBOUNCE_MS = 30;
