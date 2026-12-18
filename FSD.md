@@ -1,6 +1,6 @@
 # QuizEspNow – Functional Specification (FSD)
 
-Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep on command tested with 1 hub + 1 node on USB (2026-12-18): all LEDs dark, wake by button; idle sleep implemented (30 min), **not yet uploaded to the buzzers** (14.2); low-battery sleep and `/board` open**
+Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep on command tested with 1 hub + 1 node on USB (2026-12-18): all LEDs dark, wake by button; idle sleep implemented (30 min), worked on both nodes (2026-12-18, 14.2); low-battery sleep and `/board` open**
 Date: 2026-12-18
 
 ---
@@ -485,10 +485,10 @@ Test set, three bare SuperMini boards on channel 6:
 
 ### 14.2 Open items (2026-12-18)
 
-- [ ] **Upload the new firmware** (with the 30 min idle timer) to both buzzers: `.\tools\build.ps1 hub COM12` (hub, MAC `1C:29:04:C7:9B:64`) and `.\tools\build.ps1 node COM11` (node, MAC `1C:29:04:C8:2F:F0`). Check the COM ports first. Wake a sleeping board with its button before flashing.
-- [ ] Test both idle rules, for example with `SLEEP_IDLE_MINUTES = 1` temporarily: the hub sleeps with all nodes; a node without a hub sleeps on its own; presses keep them awake.
+- [x] New firmware (with the 30 min idle timer) uploaded to all three buzzers: hub `1C:29:04:C7:9B:64`, nodes `1C:29:04:C8:2F:F0` and `1C:29:04:C7:A2:18`; both nodes connected to the hub.
+- [x] 30 min idle timer worked on both nodes (2026-12-18).
+- [ ] Confirm that the hub goes to sleep by the idle timer too, and that presses keep all buzzers awake.
 
-The buzzers still run the build without the idle timer: **Sleep all** works (tested), but nothing sleeps by itself.
 The roles of the two boards are swapped compared with the M1 test set (14.1).
 
 ## 15. Confirmed details
