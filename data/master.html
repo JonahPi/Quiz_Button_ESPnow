@@ -9,6 +9,16 @@
 <body>
 <div id="offline">Not connected to the hub, retrying…</div>
 <div id="banner">…</div>
+<div id="stage" hidden>
+  <div id="big"></div>
+  <div id="dot"></div>
+  <div id="note"></div>
+  <button id="stop">Stop</button>
+</div>
+<div class="row">
+  <button id="modeQuiz" disabled>Quiz</button>
+  <button id="modeReaction" disabled>Reaction game</button>
+</div>
 <div class="row"><button id="sound">🔇 Tap to enable sound</button></div>
 
 <div class="row">
@@ -51,17 +61,18 @@ function connect() {
   socket.onopen = () => setOnline(true);
   socket.onmessage = e => {
     state = JSON.parse(e.data);
-    if (soundOn && lastSeq !== null && state.seq !== lastSeq) Sound.play(state.event);
+    if (soundOn && lastSeq !== null && state.seq !== lastSeq) Sound.play(state.event === 'winner' && state.mode === 'reaction' ? 'buzzWinner' : state.event);
     lastSeq = state.seq;
     render();
     if (state.event === 'sleep') {  // the hub does not close the connection itself
       socket.onclose = null;
       socket.close();
       setOnline(false);
+      $('stage').hidden = true;
       retry = setTimeout(connect, 3000);
     }
   };
-  socket.onclose = () => { setOnline(false); retry = setTimeout(connect, 1000); };
+  socket.onclose = () => { setOnline(false); $('stage').hidden = true; retry = setTimeout(connect, 1000); };
 }
 
 function setOnline(online) {
@@ -96,6 +107,31 @@ function battery(mv) {
   return ', ' + (mv / 1000).toFixed(2) + ' V' + (mv < state.lowBatteryMv ? ' – LOW BATTERY' : '');
 }
 
+function seconds(ms) {
+  return (ms / 1000).toFixed(3) + ' s';
+}
+
+// Full screen for the running reaction game: countdown, dot, result of the round.
+function renderStage() {
+  const s = state.state;
+  const running = ['COUNTDOWN', 'WAITING', 'DOT', 'RESULT'].includes(s);
+  $('stage').hidden = !running;
+  $('stop').disabled = false;
+  if (!running) return;
+  const winner = state.players[state.buzzed - 1];
+  $('big').textContent = s === 'COUNTDOWN' ? (state.countdown || 'GO!') : '';
+  $('big').hidden = s !== 'COUNTDOWN';
+  $('dot').className = state.dot;
+  $('dot').hidden = s !== 'DOT';
+  const out = state.players.filter(p => p.out).map(p => p.name + ' −1');
+  let note = out.join(', ');
+  if (s === 'RESULT') {
+    note = [winner ? winner.name + ' +1 (' + seconds(state.reactionMs) + ')' : 'No point', ...out].join(', ') + '\n\n' +
+           state.players.map(p => p.name + ': ' + p.score).join('\n');
+  }
+  $('note').textContent = note;
+}
+
 function render() {
   const s = state.state, players = state.players;
   const winner = players[state.buzzed - 1];
@@ -105,8 +141,17 @@ function render() {
     ARMED: 'Waiting for a buzz…',
     ARBITRATING: '…',
     BUZZED: winner && winner.name + ' buzzed!',
-    GAME_OVER: winner && '🏆 ' + winner.name + ' wins!',
+    GAME_OVER: winner && '🏆 ' + winner.name + ' wins!' +
+      (state.mode === 'reaction' && state.averageMs ? ' Average reaction time ' + seconds(state.averageMs) : ''),
   }[s];
+  renderStage();
+
+  const reaction = state.mode === 'reaction';
+  for (const [id, on] of [['modeQuiz', !reaction], ['modeReaction', reaction]]) {
+    $(id).disabled = s !== 'REGISTRATION' && s !== 'GAME_OVER';
+    $(id).classList.toggle('good', on);
+  }
+  for (const id of ['correct', 'wrong', 'cancel']) $(id).parentElement.hidden = reaction;
 
   for (const id of ['correct', 'wrong', 'cancel']) $(id).disabled = s !== 'BUZZED';
   $('start').hidden = s !== 'REGISTRATION';
@@ -141,7 +186,9 @@ function render() {
   }));
 }
 
-for (const id of ['start', 'correct', 'wrong', 'cancel']) $(id).onclick = () => send(id);
+for (const id of ['start', 'correct', 'wrong', 'cancel', 'stop']) $(id).onclick = () => send(id);
+$('modeQuiz').onclick = () => send('setMode', { value: 'quiz' });
+$('modeReaction').onclick = () => send('setMode', { value: 'reaction' });
 $('newGame').onclick = () => { if (confirm('Reset all scores and start a new game?')) send('newGame'); };
 $('newPlayers').onclick = () => { if (confirm('Remove all players and register again?')) send('newPlayers'); };
 $('sleep').onclick = () => { if (confirm('Put all buzzers into deep sleep? Players and scores are lost.')) send('sleep'); };

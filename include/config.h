@@ -33,6 +33,16 @@ constexpr uint8_t NAME_MAX_BYTES = NAME_MAX_CHARS * 4;  // UTF-8
 constexpr uint32_t ARBITRATION_MS = 30;
 constexpr uint32_t AIR_TIME_US = 2000;  // node -> hub, estimate: not measured yet
 
+// Reaction game (FSD 10.1)
+constexpr uint32_t COUNTDOWN_STEP_MS = 800;   // each of 3, 2, 1, go
+constexpr uint32_t DOT_WAIT_MIN_MS = 1000;    // random pause before a dot
+constexpr uint32_t DOT_WAIT_MAX_MS = 5000;
+constexpr uint8_t RED_DOT_PERCENT = 30;
+constexpr uint32_t RED_DOT_MS = 1500;         // how long a dot stays
+constexpr uint32_t GREEN_DOT_MS = 3000;
+constexpr uint32_t REACTION_MIN_MS = 100;     // faster than this is a guess: too early
+constexpr uint32_t ROUND_RESULT_MS = 3000;    // result shown before the next countdown
+
 // NeoPixel
 constexpr uint32_t START_RED_MS = 1000;    // game start: red, presses do not count yet
 constexpr uint32_t START_GREEN_MS = 1000;  // then green, then off

@@ -39,6 +39,16 @@ const Sound = (() => {
       tone(0, 0.7, 330, 'square', 0.25);
       tone(0, 0.7, 660, 'sine', 0.2);  // overtone, keeps it audible on small speakers
     },
+    // Reaction game: countdown beeps and a short penalty buzz.
+    tick() {
+      tone(0, 0.15, 523, 'square', 0.25);
+    },
+    go() {
+      tone(0, 0.4, 1047, 'square', 0.25);
+    },
+    penalty() {
+      tone(0, 0.35, 165, 'sawtooth', 0.3);
+    },
     // Victory: rising C major run and a held chord.
     correct() {
       [523, 659, 784].forEach((f, i) => tone(i * 0.11, 0.14, f, 'square', 0.25));
@@ -54,6 +64,11 @@ const Sound = (() => {
       [[0, 523], [0.15, 523], [0.3, 523], [0.45, 698], [0.9, 659], [1.1, 698]]
         .forEach(([start, f]) => tone(start, 0.2, f, 'square', 0.25));
       for (const f of [1047, 880, 698, 523]) tone(1.3, 1.2, f, 'triangle', 0.3);
+    },
+    // Reaction game won: the winning press, then the fanfare.
+    buzzWinner() {
+      SOUNDS.buzz();
+      setTimeout(SOUNDS.winner, 700);
     },
   };
 

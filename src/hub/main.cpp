@@ -90,7 +90,7 @@ static void handlePacket(const RxPacket &p) {
     n->lastBuzzSeq = h.seq;
     MsgBuzz msg;
     memcpy(&msg, p.data, sizeof(msg));
-    game.press(n->mac, p.rxUs - msg.pressAgeUs - AIR_TIME_US);
+    if (!sleeping) game.press(n->mac, p.rxUs - msg.pressAgeUs - AIR_TIME_US);
     Serial.printf("BUZZ %s seq %u, press age %lu us, press time %lld us, %d dBm\n", macToString(n->mac).c_str(),
                   h.seq, (unsigned long)msg.pressAgeUs, p.rxUs - msg.pressAgeUs, p.rssi);
     return;
@@ -144,7 +144,7 @@ static void runSleep() {
 static void hubPress(int64_t pressUs) {
   activityMs = millis();
   ledFlash();
-  game.press(nullptr, pressUs);
+  if (!sleeping) game.press(nullptr, pressUs);
   Serial.printf("BUZZ hub button, press time %lld us\n", pressUs);
 }
 
@@ -163,6 +163,11 @@ static String stateJson() {
   doc["target"] = game.target;
   doc["buzzed"] = game.state == GameState::Arbitrating ? 0 : game.buzzed;  // not decided yet
   doc["event"] = game.event;
+  doc["mode"] = game.reaction ? "reaction" : "quiz";
+  doc["countdown"] = game.countdown;
+  doc["reactionMs"] = game.reactionMs;
+  doc["averageMs"] = game.averageMs(game.buzzed);  // for the winner screen
+  doc["dot"] = game.state != GameState::Dot ? "" : game.dotRed ? "red" : "green";
   doc["seq"] = game.seq;
   doc["lowBatteryMv"] = LOW_BATTERY_MV;
 
@@ -174,6 +179,7 @@ static String stateJson() {
     o["id"] = i + 1;
     o["name"] = p.name[0] ? String(p.name) : String(i + 1);
     o["score"] = p.score;
+    o["out"] = game.isOut(i + 1);
     o["hub"] = p.isHub;
     o["online"] = p.isHub || (n && n->online);
     o["batteryMv"] = p.isHub ? readBatteryMv() : n ? n->batteryMv : 0;
@@ -206,6 +212,8 @@ static void gameCommand(const char *json) {
   else if (!strcmp(cmd, "cancel")) game.cancel();
   else if (!strcmp(cmd, "newGame")) game.newGame();
   else if (!strcmp(cmd, "newPlayers")) game.newPlayers();
+  else if (!strcmp(cmd, "stop")) game.stop();
+  else if (!strcmp(cmd, "setMode")) game.setMode(!strcmp(doc["value"] | "", "reaction"));
   else if (!strcmp(cmd, "setTarget")) game.setTarget(doc["value"] | (int)game.target);
   else if (!strcmp(cmd, "setName")) game.setName(doc["id"] | 0, doc["name"].as<const char *>());
   else if (!strcmp(cmd, "sleep") && game.sleep()) startSleep();
@@ -270,7 +278,7 @@ void loop() {
   WebCommand web;
   while (webReceive(web)) gameCommand(web.json);
 
-  game.update();
+  if (!sleeping) game.update();
 
   if (!sleeping && millis() - activityMs >= SLEEP_IDLE_MS) {
     Serial.println("idle, going to sleep");

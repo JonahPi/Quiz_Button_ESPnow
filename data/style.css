@@ -18,4 +18,11 @@ button:disabled, input:disabled { opacity: .35; }
 .warn { color: #ff8080; }
 progress { grid-column: 1 / -1; width: 100%; }
 #target { width: 5rem; flex: 0; }
+#stage { position: fixed; inset: 0; z-index: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 16px; box-sizing: border-box; background: #000; text-align: center; }
+#big { font-size: 40vmin; font-weight: bold; line-height: 1; }
+#dot { width: 75vmin; height: 75vmin; border-radius: 50%; }
+#dot.green { background: #00d63a; }
+#dot.red { background: #ff1d1d; }
+#note { font-size: 1.5rem; white-space: pre-line; }
+#stop { position: fixed; bottom: 12px; right: 12px; opacity: .6; }
 [hidden] { display: none !important; }

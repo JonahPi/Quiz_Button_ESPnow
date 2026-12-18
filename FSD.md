@@ -316,7 +316,7 @@ Brightness is 200 of 255 (`PIXEL_BRIGHTNESS`). Once a buzzer is registered as a 
 
 **New players** returns to `REGISTRATION` from any state. **New game** resets all scores and goes to `ARMED` with the same players, from any state except `REGISTRATION`.
 
-### Rules
+### Rules (quiz)
 - Target score ("number of questions"): 1–20, default 5. Changeable only in `REGISTRATION` and `GAME_OVER`.
 - **Correct**: score +1. If the score reaches the target → `GAME_OVER`, otherwise `ARMED`.
 - **Wrong**: score −1 (may become negative) → `ARMED`. All players, including the same one, can buzz again.
@@ -324,6 +324,27 @@ Brightness is 200 of 255 (`PIXEL_BRIGHTNESS`). Once a buzzer is registered as a 
 - Progress bar = score × 100 / target score, clamped to 0..100.
 - A button already held down when the hub arms does not count.
 - Non-blocking state machine: no `delay()` or blocking `while` loops.
+
+### 10.1 Reaction game
+
+Alternative to the quiz, selected on `/master` in `REGISTRATION` or `GAME_OVER`. Same players, target score, progress and winner as the quiz. The hub scores on its own, there is no verdict by the quizmaster.
+
+| State | Meaning | Leaves on |
+|---|---|---|
+| `COUNTDOWN` | 3, 2, 1, go (0.8 s each) | after "go" → `WAITING` |
+| `WAITING` | empty screen, random 1–5 s | → `DOT` |
+| `DOT` | large dot, green or red (30 % red) | red: after 1.5 s → `WAITING`. Green: first press, or 3 s without → `RESULT` |
+| `RESULT` | who scored and the scores, 3 s | → `COUNTDOWN` |
+
+- The reaction time of the winning press (dot sent by the hub to button press) is shown with the result of the round. The winner screen shows the winner's average over their green-dot hits of that game. It includes the delay until the screen shows the dot.
+- First press on a green dot: score +1. Target reached → `GAME_OVER`. Arbitration as in section 8.
+- A press on a red dot, or before a dot (countdown included): score −1, and that player is out until the next round. If all players are out, the round ends.
+- A press less than 100 ms after the green dot appeared counts as too early.
+- **Stop** ends the game and returns to `REGISTRATION` with the same players. **Start game** resets the scores.
+- The dot is shown full screen on every open `/master` page, so the players need to see one of these screens.
+- NeoPixel: penalised red until the next round, winner of the round green.
+- Timing constants are in `include/config.h`.
+- Sounds: countdown beeps, a short low buzz for a penalty, the buzz sound for a hit on a green dot, and after the winning hit also the fanfare.
 
 ## 11. Web interface
 
@@ -375,6 +396,7 @@ Browser → hub:
 {"cmd":"start"}  {"cmd":"correct"}  {"cmd":"wrong"}  {"cmd":"cancel"}
 {"cmd":"newGame"}  {"cmd":"newPlayers"}  {"cmd":"setTarget","value":7}  {"cmd":"sleep"}
 {"cmd":"setName","id":1,"name":"Anna"}
+{"cmd":"setMode","value":"reaction"}  {"cmd":"setMode","value":"quiz"}  {"cmd":"stop"}
 ```
 
 - The hub ignores commands that are invalid in the current state (protects against double taps).
