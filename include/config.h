@@ -43,6 +43,20 @@ constexpr uint32_t GREEN_DOT_MS = 3000;
 constexpr uint32_t REACTION_MIN_MS = 100;     // faster than this is a guess: too early
 constexpr uint32_t ROUND_RESULT_MS = 3000;    // result shown before the next countdown
 
+// Buzzer Plus, the action game (FSD_BuzzerPlus.md)
+constexpr uint8_t ACTION_MIN_BUZZERS = 3;
+constexpr uint8_t ACTION_MAX_BUZZERS = 8;
+constexpr uint8_t ACTION_LIVES = 3;
+constexpr uint8_t ACTION_STEPS_PER_LEVEL = 10;
+constexpr uint32_t ACTION_GAP_MIN_MS = 500;    // random pause before a light
+constexpr uint32_t ACTION_GAP_MAX_MS = 1500;
+constexpr uint32_t ACTION_BREAK_MS = 3000;     // between levels
+constexpr uint32_t ACTION_ACK_TIMEOUT_MS = 1000;
+constexpr uint32_t ACTION_LIGHT_RESEND_MS = 20;
+constexpr uint32_t ACTION_HIT_GRACE_MS = 150;  // wait for a press that was in time
+constexpr uint32_t ACTION_MISS_RED_MS = 500;
+constexpr uint32_t ACTION_END_RED_MS = 2000;
+
 // NeoPixel
 constexpr uint32_t START_RED_MS = 1000;    // game start: red, presses do not count yet
 constexpr uint32_t START_GREEN_MS = 1000;  // then green, then off

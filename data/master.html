@@ -18,7 +18,29 @@
 <div class="row">
   <button id="modeQuiz" disabled>Quiz</button>
   <button id="modeReaction" disabled>Reaction game</button>
+  <button id="modeAction" disabled>Buzzer Plus</button>
 </div>
+
+<div id="action" hidden>
+  <div id="apSetup">
+    <div class="row"><label for="apKind">Mode</label>
+      <select id="apKind"><option value="challenge">Challenge (3 lives)</option><option value="workout">Workout (time)</option></select></div>
+    <div class="row" hidden><label for="apMinutes">Minutes</label>
+      <select id="apMinutes"><option>1</option><option selected>2</option><option>5</option></select></div>
+    <div class="row"><label for="apDifficulty">Difficulty</label>
+      <select id="apDifficulty"><option value="0">Easy</option><option value="1" selected>Normal</option><option value="2">Hard</option></select></div>
+    <div class="row"><label for="apDouble">Two lights from level</label>
+      <input id="apDouble" type="number" min="1" max="20" value="6" inputmode="numeric"></div>
+    <h2>Buzzers in the game</h2>
+    <div id="apBuzzers"></div>
+    <div id="apHint" class="warn"></div>
+    <div class="row"><button id="apStart" class="good" disabled>Start</button></div>
+  </div>
+  <div class="row"><button id="apStop" class="bad" hidden>Stop</button></div>
+  <div id="apResult" hidden></div>
+</div>
+
+<div id="quiz">
 <div class="row"><button id="sound">🔇 Tap to enable sound</button></div>
 
 <div class="row">
@@ -39,12 +61,14 @@
   <button id="newGame" disabled>New game</button>
   <button id="newPlayers" disabled>New players</button>
 </div>
+</div>
 <div class="row"><button id="sleep" hidden disabled>Sleep all</button></div>
 
 <h2>Buzzer nodes</h2>
 <div id="devices"></div>
 
 <script src="/sounds.js"></script>
+<script src="/action.js"></script>
 <script>
 const COLORS = ['#e53935', '#1e88e5', '#43a047', '#fdd835', '#8e24aa'];  // player 1..5
 const $ = id => document.getElementById(id);
@@ -147,11 +171,22 @@ function render() {
   renderStage();
 
   const reaction = state.mode === 'reaction';
-  for (const [id, on] of [['modeQuiz', !reaction], ['modeReaction', reaction]]) {
-    $(id).disabled = s !== 'REGISTRATION' && s !== 'GAME_OVER';
+  const action = state.mode === 'action';
+  const busy = action && !['IDLE', 'OVER'].includes(state.action.phase);
+  for (const [id, on] of [['modeQuiz', state.mode === 'quiz'], ['modeReaction', reaction], ['modeAction', action]]) {
+    $(id).disabled = busy || (s !== 'REGISTRATION' && s !== 'GAME_OVER');
     $(id).classList.toggle('good', on);
   }
   for (const id of ['correct', 'wrong', 'cancel']) $(id).parentElement.hidden = reaction;
+  $('quiz').hidden = action;
+  $('action').hidden = !action;
+  deviceList();
+  if (action) {
+    Action.render(state);
+    $('sleep').hidden = state.action.phase !== 'OVER';
+    $('sleep').disabled = false;
+    return;
+  }
 
   for (const id of ['correct', 'wrong', 'cancel']) $(id).disabled = s !== 'BUZZED';
   $('start').hidden = s !== 'REGISTRATION';
@@ -178,6 +213,9 @@ function render() {
     info.classList.toggle('warn', !p.online || (p.batteryMv > 0 && p.batteryMv < state.lowBatteryMv));
   });
 
+}
+
+function deviceList() {
   $('devices').replaceChildren(...state.devices.map(d => {
     const line = document.createElement('div');
     line.textContent = d.mac + (d.online ? ', online' : ', OFFLINE') + battery(d.batteryMv);
@@ -189,6 +227,8 @@ function render() {
 for (const id of ['start', 'correct', 'wrong', 'cancel', 'stop']) $(id).onclick = () => send(id);
 $('modeQuiz').onclick = () => send('setMode', { value: 'quiz' });
 $('modeReaction').onclick = () => send('setMode', { value: 'reaction' });
+$('modeAction').onclick = () => send('setMode', { value: 'action' });
+Action.init(send);
 $('newGame').onclick = () => { if (confirm('Reset all scores and start a new game?')) send('newGame'); };
 $('newPlayers').onclick = () => { if (confirm('Remove all players and register again?')) send('newPlayers'); };
 $('sleep').onclick = () => { if (confirm('Put all buzzers into deep sleep? Players and scores are lost.')) send('sleep'); };

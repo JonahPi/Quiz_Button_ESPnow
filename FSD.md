@@ -239,7 +239,8 @@ Packets with an unknown magic number or version are ignored.
 | `BUZZ_ACK` | hub → node | sequence number | confirms delivery, not that the player won |
 | `SLEEP` | hub → node | – | retried until `SLEEP_ACK` or 1 s |
 | `SLEEP_ACK` | node → hub | – | node then enters deep sleep |
-| `STATE` | hub → node | NeoPixel colour (off, red, green), node is a registered player | sent on every change, repeated every 200 ms, no ACK |
+| `LIGHT_ACK` | node → hub | – | answers a `STATE` with "ACK wanted" (timed lights of [Buzzer Plus](FSD_BuzzerPlus.md)) |
+| `STATE` | hub → node | NeoPixel colour (off, red, green), node is a registered player, ACK wanted | sent on every change, repeated every 200 ms, no ACK |
 
 - The hub marks a node **offline** after 6 s without a packet.
 - Duplicate `BUZZ` packets (same MAC and sequence number) are ignored.
@@ -523,3 +524,25 @@ The roles of the two boards are swapped compared with the M1 test set (14.1).
 6. Build tool is **Arduino CLI** for now (see section 12); PlatformIO once there is disk space.
 7. The idle time is **system-wide** (any buzzer or quizmaster command resets it), not per buzzer; default 30 min, configurable in the code.
 8. Devices also sleep on **critically low battery** (below 3.3 V).
+
+## 16. Future idea: wall charging station
+
+Not planned in detail and not implemented.
+
+A base that charges up to **8 buzzers wirelessly** and stores them on the wall.
+
+- 8 Qi charging places in **2 rows of 4**, on a metal base plate.
+- The buzzers get **magnets** that hold them on their charging place.
+- The base mounts on a wall and needs only **one power cord**.
+- 8 matches the largest set of [Buzzer Plus](FSD_BuzzerPlus.md).
+
+To clarify before designing it:
+
+| Topic | Why it matters |
+|---|---|
+| Metal plate and Qi | Metal between or close behind the coils heats up and disturbs charging. The plate probably needs a cut-out or a ferrite shield at every coil |
+| Magnets and Qi | Magnets over a coil heat up too. Place them around the coil (ring arrangement), and check that they hold a buzzer on a vertical wall |
+| Receiver in the buzzer | Each buzzer needs a Qi receiver coil and module feeding the board's charging input, and room for it in the enclosure |
+| Power supply | 8 places at about 5 W need a supply of 40 W or more, with margin for losses |
+| Heat and safety | Charging lithium cells unattended: protected cells, temperature test with all 8 places in use, fused supply |
+| Behaviour on the base | Buzzers should be asleep while charging. Check that mounting them does not press the button |

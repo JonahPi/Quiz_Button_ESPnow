@@ -1,6 +1,6 @@
 # Buzzer Plus – Functional Specification (game design)
 
-Status: **game design agreed, nothing implemented**
+Status: **game design agreed; first version implemented (challenge, workout, result), play test open**. Best scores and section 10 not yet
 Date: 2026-12-18
 
 A single-player fitness game for the QuizBuzz buzzers. This document covers the **game**. Hardware, radio and power are described in [FSD.md](FSD.md).

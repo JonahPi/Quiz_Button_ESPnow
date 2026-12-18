@@ -49,6 +49,23 @@ const Sound = (() => {
     penalty() {
       tone(0, 0.35, 165, 'sawtooth', 0.3);
     },
+    // Buzzer Plus: light on (one or two), hit, next level, run over.
+    lit() {
+      tone(0, 0.12, 1320, 'sine', 0.45);
+    },
+    lit2() {
+      tone(0, 0.1, 988, 'sine', 0.45);
+      tone(0.11, 0.12, 1568, 'sine', 0.45);
+    },
+    hit() {
+      SOUNDS.buzz();
+    },
+    level() {
+      [523, 659, 784, 1047].forEach((f, i) => tone(i * 0.1, 0.2, f, 'triangle', 0.3));
+    },
+    over() {
+      [392, 330, 262].forEach((f, i) => tone(i * 0.25, 0.4, f, 'triangle', 0.3));
+    },
     // Victory: rising C major run and a held chord.
     correct() {
       [523, 659, 784].forEach((f, i) => tone(i * 0.11, 0.14, f, 'square', 0.25));

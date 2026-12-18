@@ -1,6 +1,7 @@
 // Hub firmware: answer nodes, track presence, run the game and serve the web pages.
 // Serial commands (FSD 12.1): b = simulated press, s = status, r = reset counters,
 // {"cmd":...} = the same command a web page sends.
+#include "action.h"
 #include "common.h"
 #include "game.h"
 #include "web.h"
@@ -26,6 +27,8 @@ struct Node {
 static Node nodes[MAX_NODES];
 static Button button;
 static Game game;
+static ActionGame action;
+static bool actionMode = false;  // Buzzer Plus instead of quiz or reaction game
 static bool sleeping = false;  // telling the nodes to sleep
 static uint32_t sleepStartMs;
 static uint32_t activityMs = 0;  // last press or quizmaster command
@@ -59,7 +62,7 @@ static void reply(const Node &n, MsgType type, uint16_t seq) {
 static void handlePacket(const RxPacket &p) {
   MsgHeader h = p.header();
   if (h.type != MsgType::Hello && h.type != MsgType::Heartbeat && h.type != MsgType::Buzz &&
-      h.type != MsgType::SleepAck) return;
+      h.type != MsgType::SleepAck && h.type != MsgType::LightAck) return;
 
   Node *n = findOrAddNode(p.mac);
   if (!n) return;
@@ -70,6 +73,11 @@ static void handlePacket(const RxPacket &p) {
     n->online = true;
     game.changed = true;
     Serial.printf("node %s online, %d dBm\n", macToString(n->mac).c_str(), n->rssi);
+  }
+
+  if (h.type == MsgType::LightAck) {
+    action.confirm(n - nodes + 1, h.seq, p.rxUs - AIR_TIME_US);
+    return;
   }
 
   if (h.type == MsgType::SleepAck) {
@@ -90,7 +98,11 @@ static void handlePacket(const RxPacket &p) {
     n->lastBuzzSeq = h.seq;
     MsgBuzz msg;
     memcpy(&msg, p.data, sizeof(msg));
-    if (!sleeping) game.press(n->mac, p.rxUs - msg.pressAgeUs - AIR_TIME_US);
+    if (!sleeping) {
+      int64_t pressUs = p.rxUs - msg.pressAgeUs - AIR_TIME_US;
+      if (actionMode) action.press(n - nodes + 1, pressUs);
+      else game.press(n->mac, pressUs);
+    }
     Serial.printf("BUZZ %s seq %u, press age %lu us, press time %lld us, %d dBm\n", macToString(n->mac).c_str(),
                   h.seq, (unsigned long)msg.pressAgeUs, p.rxUs - msg.pressAgeUs, p.rssi);
     return;
@@ -111,11 +123,16 @@ static void sendPixels() {
   static uint16_t seq = 0;
   for (Node &n : nodes) {
     if (!n.used || !n.online) continue;
-    PixelColor color = game.pixel(n.mac);
-    if (color == n.pixel && millis() - n.pixelSentMs < STATE_INTERVAL_MS) continue;
+    uint8_t slot = &n - nodes + 1;
+    PixelColor color = actionMode ? action.color(slot) : game.pixel(n.mac);
+    bool light = actionMode && action.needsAck(slot);  // timed light: repeat until confirmed
+    uint32_t interval = light ? ACTION_LIGHT_RESEND_MS : STATE_INTERVAL_MS;
+    if (color == n.pixel && millis() - n.pixelSentMs < interval) continue;
     n.pixel = color;
     n.pixelSentMs = millis();
-    radioSend(n.mac, MsgState{makeHeader(MsgType::State, ++seq), color, game.isPlayer(n.mac)});
+    bool registered = actionMode ? action.takesPart(slot) : game.isPlayer(n.mac);
+    MsgHeader h = makeHeader(MsgType::State, light ? action.lightId : ++seq);
+    radioSend(n.mac, MsgState{h, color, registered, light});
   }
 }
 
@@ -144,7 +161,10 @@ static void runSleep() {
 static void hubPress(int64_t pressUs) {
   activityMs = millis();
   ledFlash();
-  if (!sleeping) game.press(nullptr, pressUs);
+  if (!sleeping) {
+    if (actionMode) action.press(0, pressUs);
+    else game.press(nullptr, pressUs);
+  }
   Serial.printf("BUZZ hub button, press time %lld us\n", pressUs);
 }
 
@@ -155,6 +175,46 @@ static Node *findNode(const uint8_t *mac) {
   return nullptr;
 }
 
+// Buzzers that can take part in Buzzer Plus right now.
+static uint16_t onlineSlots() {
+  uint16_t mask = 1;  // the hub
+  for (const Node &n : nodes) {
+    if (n.used && n.online) mask |= 1 << (&n - nodes + 1);
+  }
+  return mask;
+}
+
+static void actionJson(JsonObject a) {
+  const ActionResult &r = action.result;
+  a["phase"] = action.phaseName();
+  a["countdown"] = action.countdown;
+  a["workout"] = action.settings.workout;
+  a["difficulty"] = action.settings.difficulty;
+  a["doubleLevel"] = action.settings.doubleLevel;
+  a["level"] = action.level;
+  a["score"] = r.score;
+  a["lives"] = r.lives;
+  a["leftS"] = action.leftS();
+  a["durationS"] = action.durationS();
+  a["hits"] = r.hits;
+  a["misses"] = r.misses;
+  a["wrong"] = r.wrong;
+  a["avgMs"] = r.reactions ? r.reactionSumMs / r.reactions : 0;
+  a["bestMs"] = r.bestMs;
+  JsonArray lit = a["lit"].to<JsonArray>();
+  JsonArray missing = a["missing"].to<JsonArray>();
+  JsonArray buzzers = a["buzzers"].to<JsonArray>();
+  for (uint8_t slot = 0; slot < ACTION_SLOTS; slot++) {
+    if (action.phase == ActionPhase::Lit && action.color(slot) == PixelColor::Green) lit.add(slot);
+    if (action.missing & (1 << slot)) missing.add(slot);
+    if (!r.slotReactions[slot]) continue;
+    JsonObject b = buzzers.add<JsonObject>();
+    b["id"] = slot;
+    b["hits"] = r.slotReactions[slot];
+    b["avgMs"] = r.slotSumMs[slot] / r.slotReactions[slot];
+  }
+}
+
 // The full state, as sent to the web pages (FSD 11.3).
 static String stateJson() {
   JsonDocument doc;
@@ -162,13 +222,14 @@ static String stateJson() {
   doc["state"] = game.stateName();
   doc["target"] = game.target;
   doc["buzzed"] = game.state == GameState::Arbitrating ? 0 : game.buzzed;  // not decided yet
-  doc["event"] = game.event;
-  doc["mode"] = game.reaction ? "reaction" : "quiz";
+  doc["event"] = actionMode ? action.event : game.event;
+  doc["mode"] = actionMode ? "action" : game.reaction ? "reaction" : "quiz";
+  if (actionMode) actionJson(doc["action"].to<JsonObject>());
   doc["countdown"] = game.countdown;
   doc["reactionMs"] = game.reactionMs;
   doc["averageMs"] = game.averageMs(game.buzzed);  // for the winner screen
   doc["dot"] = game.state != GameState::Dot ? "" : game.dotRed ? "red" : "green";
-  doc["seq"] = game.seq;
+  doc["seq"] = game.seq + action.seq;
   doc["lowBatteryMv"] = LOW_BATTERY_MV;
 
   JsonArray players = doc["players"].to<JsonArray>();
@@ -190,6 +251,7 @@ static String stateJson() {
   for (const Node &n : nodes) {
     if (!n.used) continue;
     JsonObject o = devices.add<JsonObject>();
+    o["id"] = &n - nodes + 1;
     o["mac"] = macToString(n.mac);
     o["online"] = n.online;
     o["batteryMv"] = n.batteryMv;
@@ -198,6 +260,16 @@ static String stateJson() {
   String out;
   serializeJson(doc, out);
   return out;
+}
+
+// Changeable when no game is running.
+static void setMode(const char *mode) {
+  bool quizIdle = game.state == GameState::Registration || game.state == GameState::GameOver;
+  if (!quizIdle || action.running()) return;
+  actionMode = !strcmp(mode, "action");
+  action.reset();
+  if (!actionMode) game.setMode(!strcmp(mode, "reaction"));
+  game.changed = true;
 }
 
 static void gameCommand(const char *json) {
@@ -213,10 +285,25 @@ static void gameCommand(const char *json) {
   else if (!strcmp(cmd, "newGame")) game.newGame();
   else if (!strcmp(cmd, "newPlayers")) game.newPlayers();
   else if (!strcmp(cmd, "stop")) game.stop();
-  else if (!strcmp(cmd, "setMode")) game.setMode(!strcmp(doc["value"] | "", "reaction"));
+  else if (!strcmp(cmd, "setMode")) setMode(doc["value"] | "");
+  else if (!strcmp(cmd, "actionStop")) action.stop();
+  else if (!strcmp(cmd, "actionStart") && actionMode) {
+    ActionSettings s = {doc["workout"] | false, (uint8_t)(doc["minutes"] | 2), (uint8_t)(doc["difficulty"] | 1),
+                        (uint8_t)(doc["doubleLevel"] | 6), (uint16_t)(doc["mask"] | 0)};
+    action.start(s, onlineSlots());
+  }
   else if (!strcmp(cmd, "setTarget")) game.setTarget(doc["value"] | (int)game.target);
   else if (!strcmp(cmd, "setName")) game.setName(doc["id"] | 0, doc["name"].as<const char *>());
-  else if (!strcmp(cmd, "sleep") && game.sleep()) startSleep();
+  else if (!strcmp(cmd, "sleep")) {
+    if (actionMode && action.phase == ActionPhase::Over) {
+      action.reset();
+      actionMode = false;
+      game.idleSleep();  // tells the pages
+      startSleep();
+    } else if (!actionMode && game.sleep()) {
+      startSleep();
+    }
+  }
 }
 
 static void printStatus() {
@@ -278,10 +365,15 @@ void loop() {
   WebCommand web;
   while (webReceive(web)) gameCommand(web.json);
 
-  if (!sleeping) game.update();
+  if (!sleeping) {
+    game.update();
+    action.update(onlineSlots());
+  }
 
   if (!sleeping && millis() - activityMs >= SLEEP_IDLE_MS) {
     Serial.println("idle, going to sleep");
+    action.reset();
+    actionMode = false;
     game.idleSleep();
     startSleep();
   }
@@ -290,8 +382,8 @@ void loop() {
     webClientJoined = false;
     game.changed = true;
   }
-  if (game.changed) {
-    game.changed = false;
+  if (game.changed || action.changed) {
+    game.changed = action.changed = false;
     String json = stateJson();
     ws.textAll(json);
     Serial.println(json);
@@ -302,7 +394,9 @@ void loop() {
     runSleep();
   } else {
     sendPixels();
-    ledsShow(game.pixel(nullptr), game.isPlayer(nullptr), LED_WHITE);
+    PixelColor own = actionMode ? action.color(0) : game.pixel(nullptr);
+    ledsShow(own, actionMode ? action.takesPart(0) : game.isPlayer(nullptr), LED_WHITE);
+    if (actionMode && action.needsAck(0)) action.confirm(0, action.lightId, esp_timer_get_time());
   }
   delay(1);
 }

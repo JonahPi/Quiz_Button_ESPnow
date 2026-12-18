@@ -4,7 +4,7 @@
 #include <string.h>
 
 constexpr uint32_t PROTO_MAGIC = 0x5A495551;  // "QUIZ"
-constexpr uint8_t PROTO_VERSION = 2;
+constexpr uint8_t PROTO_VERSION = 3;
 
 enum class MsgType : uint8_t {
   Hello = 1,
@@ -15,7 +15,8 @@ enum class MsgType : uint8_t {
   BuzzAck,
   Sleep,     // hub -> node: enter deep sleep
   SleepAck,
-  State      // hub -> node: NeoPixel colour
+  State,     // hub -> node: NeoPixel colour
+  LightAck   // node -> hub: the colour of a timed light is shown
 };
 
 enum class PixelColor : uint8_t { Off, Red, Green };
@@ -43,6 +44,7 @@ struct __attribute__((packed)) MsgState {
   MsgHeader header;
   PixelColor color;
   uint8_t registered;  // the node is a player: onboard LED = NeoPixel
+  uint8_t ackWanted;   // answer with LightAck, same seq
 };
 
 inline MsgHeader makeHeader(MsgType type, uint16_t seq) {
@@ -56,6 +58,7 @@ inline size_t msgLength(MsgType type) {
     case MsgType::Heartbeat: return sizeof(MsgStatus);
     case MsgType::Buzz: return sizeof(MsgBuzz);
     case MsgType::State: return sizeof(MsgState);
+    case MsgType::LightAck:
     case MsgType::HelloAck:
     case MsgType::HeartbeatAck:
     case MsgType::BuzzAck:

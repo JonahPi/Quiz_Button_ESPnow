@@ -166,6 +166,7 @@ static void handlePacket(const RxPacket &p) {
     memcpy(&msg, p.data, sizeof(msg));
     hubColor = msg.color;
     registered = msg.registered;
+    if (msg.ackWanted) radioSend(hubMac, makeHeader(MsgType::LightAck, h.seq));  // the LED follows in this loop
   } else if (h.type == MsgType::Sleep) {
     radioSend(hubMac, makeHeader(MsgType::SleepAck, h.seq));
     delay(50);  // let the ACK go out
