@@ -4,9 +4,11 @@
 #   .\tools\build.ps1 hub              compile only
 #   .\tools\build.ps1 hub  COM11       compile and flash
 #   .\tools\build.ps1 node COM12
+#   .\tools\build.ps1 node COM12 -Pixels 16     buzzer with a 16 pixel NeoPixel ring
 param(
     [Parameter(Mandatory)][ValidateSet('hub', 'node')][string]$Role,
-    [string]$Port
+    [string]$Port,
+    [ValidateRange(1, 64)][int]$Pixels = 1
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -22,6 +24,7 @@ Set-Content "$sketch\$Role.ino" '// setup() and loop() are in main.cpp'
 # ESP32-S3 SuperMini: 4 MB flash, native USB serial
 $fqbn = 'esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=default'
 $cliArgs = @('compile', '--fqbn', $fqbn, '--warnings', 'default')
+if ($Pixels -gt 1) { $cliArgs += @('--build-property', "compiler.cpp.extra_flags=-DNEO_PIXELS=$Pixels") }
 if ($Port) { $cliArgs += @('--upload', '--port', $Port) }
 arduino-cli @cliArgs $sketch
 if ($LASTEXITCODE -ne 0 -or $Role -ne 'hub') { exit $LASTEXITCODE }
