@@ -448,6 +448,69 @@ A bare SuperMini on USB is enough to check the communication. First set: **1 hub
 | `r` | hub | reset the counters |
 | `{"cmd":...}` | hub | same command as a web page sends (11.3) |
 
+### 12.2 Commissioning a new ESP from scratch
+
+For a factory-new ESP32-S3 SuperMini, as a new buzzer or a replacement. All commands are run in PowerShell, in the repository folder.
+
+#### Once per PC
+
+1. Install [Arduino CLI](https://arduino.github.io/arduino-cli/) (used so far: 1.4.1) and check that `arduino-cli version` works in a new terminal.
+2. Install the ESP32 core (used so far: 3.3.7). It includes `esptool` and `mklittlefs`, and is a large download.
+
+   ```powershell
+   $esp32 = 'https://espressif.github.io/arduino-esp32/package_esp32_index.json'
+   arduino-cli core update-index --additional-urls $esp32
+   arduino-cli core install esp32:esp32@3.3.7 --additional-urls $esp32
+   ```
+
+3. Install the libraries (needed for the hub only):
+
+   ```powershell
+   arduino-cli lib update-index
+   arduino-cli lib install "ESP Async WebServer" "Async TCP" "ArduinoJson"
+   ```
+
+4. If PowerShell refuses to run `build.ps1`, allow scripts for the current window: `Set-ExecutionPolicy -Scope Process Bypass`.
+
+#### For each new board
+
+1. Decide the role: **hub** (exactly one per set) or **node**. The role is only set by what is flashed.
+2. Check `include/config.h`. All buzzers of a set must be built with the same settings. If you change one, reflash **all** of them.
+3. Connect the board by a USB **data** cable and find its port: `arduino-cli board list`. If several boards are connected, run it before and after plugging in the new one.
+4. If no port appears, hold BOOT while plugging in.
+5. Build and flash, with the port found in step 3:
+
+   ```powershell
+   .\tools\build.ps1 node COM12    # a node
+   .\tools\build.ps1 hub  COM11    # the hub: firmware, then the web files
+   ```
+
+   - For the hub, both uploads must succeed. Without the web files the pages do not work, and the hub reports `LittleFS mount failed` on the serial port.
+   - Without a port, the script only compiles.
+6. Press reset or plug the board in again, as it may still be in the bootloader.
+7. Open the serial monitor and send `s`:
+
+   ```powershell
+   arduino-cli monitor -p COM12 -c baudrate=115200
+   ```
+
+   The port number can differ from the one used for flashing. The answer contains the board's MAC address; note it and label the board with role and MAC. Close the monitor (Ctrl+C) before flashing again.
+
+#### Check
+
+No pairing or configuration is needed: a node finds the hub by itself, and the hub identifies it by its MAC address.
+
+- **New hub:** join the Wi-Fi `QuizHub` with a phone (password: `AP_PASSWORD` in `config.h`) and open `http://192.168.4.1/master`. Switch off the old hub first, as only one hub may be powered.
+- **New node:** with the hub on, the onboard LED turns from blinking red to green (only with `USE_STATUS_LED`), and `s` shows the hub's MAC address and the signal strength.
+- **Button:** press BOOT (with `USE_BOOT_BUTTON`) or connect `D1` (GPIO2) to GND. In `REGISTRATION`, the player must appear on `/master`.
+- A replacement node does not take over the slot of the old one: press **New players** and register again.
+
+#### Before building it into the PCB
+
+- Flash and check the bare board on USB first.
+- Check battery polarity and charge behaviour (section 5) before connecting a battery.
+- With the voltage divider fitted, `BATTERY_MONITOR` can be set to `true`; for battery use, `USE_STATUS_LED` should be `false`. Both are in `config.h` and apply to all buzzers built from it.
+
 ## 13. Acceptance criteria (v1)
 
 1. With 2, 3 and 5 players, registration and a full game up to the winner work.
