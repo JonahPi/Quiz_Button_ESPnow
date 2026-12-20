@@ -181,7 +181,9 @@ These are estimates; measure on the first build (milestone M5).
 
 - Before soldering a battery, check in the data of the actual SuperMini board: pad polarity, charge current and what the charge LED shows. SuperMini boards come from several makers and may differ.
 - Use a single-cell 3.7 V lithium battery, preferably with a protection circuit.
-- Low battery warning on the quizmaster page below **3.5 V** (adjustable constant).
+- Low battery warning on the quizmaster page below **3.5 V** (`LOW_BATTERY_MV`): a line at the top names every buzzer concerned. Deep sleep below **3.3 V** (`CRITICAL_BATTERY_MV`, see 5.1).
+- Voltages are only measured with `BATTERY_MONITOR` set in `config.h`. Flash a board without the voltage divider with it set to `false`: its `D0` floats and could send it to sleep.
+- Divider check on the first fully equipped node (2026-12-20): node 3.855 V, multimeter 3.83 V.
 - While awake, the radio stays on. Light sleep between presses is a possible later addition.
 
 ### 5.1 Deep sleep
@@ -195,7 +197,7 @@ There is no on/off switch: "off" means deep sleep.
 | **Sleep all** on `/master`, offered once a game has finished (`GAME_OVER`), with confirmation | hub sends `SLEEP` to all nodes, waits for their `SLEEP_ACK` (max. 1 s), informs the web pages, then sleeps itself |
 | Idle time elapsed (default 30 min) | same sequence, started by the hub. Idle = no press on **any** buzzer and no quizmaster command |
 | Node without hub | a node that has had no hub contact and no press of its own for the idle time sleeps on its own |
-| Battery below 3.3 V | the device sleeps to protect the cell |
+| Battery below 3.3 V for 10 s, or at start-up | the device sleeps to protect the cell. A node reports the voltage to the hub first; the hub puts all buzzers to sleep, as there is no game without it. Readings below 2.5 V are ignored |
 
 - The idle time is set in the code: `SLEEP_IDLE_MINUTES` in `include/config.h` (default 30). Hub and nodes use the same value, so reflash all of them after a change.
 - The timer is system-wide, so a running game never loses a single quiet player.
@@ -221,7 +223,7 @@ Before sleeping, all LEDs (NeoPixel and onboard RGB LED) are switched off, and t
 - The hub opens a WPA2 access point: SSID `QuizHub`, password set in a config header, address `192.168.4.1`.
 - **Fixed Wi-Fi channel** (default 6, config constant). Access point and ESP-NOW share it, and all nodes use it.
 - Wi-Fi power save is disabled on all devices.
-- Transmit power is limited to 8.5 dBm (`WIFI_TX_POWER`): at full power the SuperMini boards with button and NeoPixel wired could not reach each other (2026-12-17). Check the range with this setting.
+- Transmit power is limited to 8.5 dBm (`WIFI_TX_POWER`; 13 dBm was tried on 2026-12-20: nodes lost the connection even nearby): at full power the SuperMini boards with button and NeoPixel wired could not reach each other (2026-12-17). Check the range with this setting.
 - "No internet" warning when a phone or laptop joins: choose "stay connected".
 
 ## 7. ESP-NOW protocol (`protocol.h`, shared)
@@ -235,12 +237,14 @@ Packets with an unknown magic number or version are ignored.
 | `HELLO_ACK` | hub → node | – | node stores the hub MAC and switches to unicast |
 | `HEARTBEAT` | node → hub | fw version, battery mV | every 2 s |
 | `HEARTBEAT_ACK` | hub → node | – | after 3 missing ACKs the node returns to `HELLO` |
-| `BUZZ` | node → hub | press age in µs | retried every 10 ms (max. 20×) until `BUZZ_ACK`; same sequence number |
+| `BUZZ` | node → hub | press age in µs; id of the light the node showed last and the time from that light coming on to the press, measured on the node (Buzzer Plus) | retried every 10 ms (max. 20×) until `BUZZ_ACK`; same sequence number |
 | `BUZZ_ACK` | hub → node | sequence number | confirms delivery, not that the player won |
 | `SLEEP` | hub → node | – | retried until `SLEEP_ACK` or 1 s |
 | `SLEEP_ACK` | node → hub | – | node then enters deep sleep |
-| `LIGHT_ACK` | node → hub | – | answers a `STATE` with "ACK wanted" (timed lights of [Buzzer Plus](FSD_BuzzerPlus.md)) |
-| `STATE` | hub → node | NeoPixel colour (off, red, green), node is a registered player, ACK wanted | sent on every change, repeated every 200 ms, no ACK |
+| `LIGHT` | hub → node | what the buzzer shows: colour (off, red, green), pattern (solid, blink, run), duration in ms (0 = until the next command), node is a registered player, switch off on press | sent **once per change**; repeated every 20 ms (after 25 repeats every 200 ms) until `LIGHT_ACK`; the sequence number is the id of the command |
+| `LIGHT_ACK` | node → hub | sequence number | confirms that the command is shown. A repeat of a command that is already shown is only acknowledged |
+
+**The node runs its lights itself.** The hub sends a command only when something changes, never as a stream. The node ends a timed light after its duration, blinks, runs the circle of a ring, and (for a Buzzer Plus light) switches off at once when its own button is pressed, without waiting for the hub. A one pixel buzzer and a 16 pixel ring get the same command and differ only in how they draw it. Without a hub the node shows blinking red. A node that appears again (`HELLO`) is told its light again.
 
 - The hub marks a node **offline** after 6 s without a packet.
 - Duplicate `BUZZ` packets (same MAC and sequence number) are ignored.
@@ -289,6 +293,16 @@ To tell the physical buzzers apart without feedback, label or colour them, or le
 | Otherwise | off |
 
 The hub decides the colour of every buzzer, including its own.
+
+**NeoPixel ring (16 pixels)**
+
+A buzzer can have a ring of 16 WS2812 pixels on the same pin `D10` instead of the single pixel. It must be built with `-Pixels 16` (12.2); a buzzer without the ring must not be, as it would then show only one pixel of the animation.
+
+- A solid colour (red or green) lights all 16 pixels, at the lower brightness `RING_FILL_BRIGHTNESS` (60), which keeps the current down.
+- **Buzzer Plus:** a green timed light (pattern *run*, duration = the time the player has to hit) is shown as **one green pixel that runs once round the ring**. The circle starts when the `LIGHT` command arrives and ends when the duration is over; it stops when the button is pressed, and the ring goes dark. A single pixel is simply green for that time.
+- Pixel 0 is where the circle starts, and it runs in the order of the ring's data line. The direction depends on how the ring is wired.
+- Every buzzer of a two-light step runs its own circle from the arrival of its own command; the starts differ only by the radio delay of a few ms.
+- The onboard LED is not affected: it still shows the solid colour.
 
 Brightness is 200 of 255 (`PIXEL_BRIGHTNESS`). Once a buzzer is registered as a player, its onboard RGB LED always shows the same as the NeoPixel.
 
@@ -418,6 +432,7 @@ Quiz_Button_ESPnow/
   pcb/                  schematic (PDF) and 3D model (STEP) of the buzzer PCB
   platformio.ini        environments hub, node (untested)
   tools/build.ps1       build and flash with Arduino CLI
+  tools/hosttest/       test of the light and game logic on a PC (`sh tools/hosttest/run.sh`, needs a C++ compiler)
   include/protocol.h    shared message definitions
   include/config.h      channel, SSID, password, pins, timing constants
   include/common.h      radio, button, battery and status LED helpers
@@ -447,6 +462,7 @@ A bare SuperMini on USB is enough to check the communication. First set: **1 hub
 | `s` | node, hub | status: link, signal strength; on the hub also the presses and duplicates per node |
 | `r` | hub | reset the counters |
 | `{"cmd":...}` | hub | same command as a web page sends (11.3) |
+| `l` or `l 1500` | node | green timed light for 3 s (or the given time in ms), without a hub: shows the circle of a ring |
 
 ### 12.2 Commissioning a new ESP from scratch
 
@@ -487,6 +503,7 @@ For a factory-new ESP32-S3 SuperMini, as a new buzzer or a replacement. All comm
 
    - For the hub, both uploads must succeed. Without the web files the pages do not work, and the hub reports `LittleFS mount failed` on the serial port.
    - Without a port, the script only compiles.
+   - A buzzer with a 16 pixel NeoPixel ring (9.0) is built with `-Pixels 16`, **every time** it is flashed: `.\tools\build.ps1 node COM12 -Pixels 16`.
 6. Press reset or plug the board in again, as it may still be in the bootloader.
 7. Open the serial monitor and send `s`:
 
@@ -534,7 +551,7 @@ No pairing or configuration is needed: a node finds the hub by itself, and the h
 | M3 | Access point, WebSocket, `/master` including player names |
 | M4 | `/board` with sounds |
 | M5 | Batteries, enclosures, acceptance tests, current measurement (awake and deep sleep) |
-| v2 | NeoPixel feedback via `STATE` (joined, armed, first, locked, low battery); switched NeoPixel supply; light sleep |
+| v2 | NeoPixel feedback via `LIGHT` (joined, armed, first, locked, low battery); switched NeoPixel supply; light sleep |
 
 Access point, web server and ESP-NOW run together on one radio. Check in M3 that web traffic does not delay or lose presses.
 

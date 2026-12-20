@@ -16,12 +16,15 @@
 
 // ---------- radio ----------
 
+constexpr size_t maxOf(size_t a, size_t b) { return a > b ? a : b; }
+constexpr size_t RX_MAX_LEN = maxOf(sizeof(MsgStatus), maxOf(sizeof(MsgBuzz), sizeof(MsgLight)));  // longest message
+
 struct RxPacket {
   uint8_t mac[6];
   int64_t rxUs;
   int8_t rssi;
   uint8_t len;
-  uint8_t data[sizeof(MsgStatus)];  // largest message
+  uint8_t data[RX_MAX_LEN];
 
   MsgHeader header() const {
     MsgHeader h;
@@ -132,6 +135,22 @@ static inline uint16_t readBatteryMv() {
   return sum / 8 * BATTERY_DIVIDER;
 }
 
+static inline bool isCritical(uint16_t mv) {
+  return mv >= NO_BATTERY_MV && mv < CRITICAL_BATTERY_MV;
+}
+
+// Call from loop(). True once the battery has stayed critically low.
+static inline bool batteryCritical() {
+  static uint32_t checkedMs = 0;
+  static uint8_t low = 0;
+  if (millis() - checkedMs >= BATTERY_CHECK_MS) {
+    checkedMs = millis();
+    if (!isCritical(readBatteryMv())) low = 0;
+    else if (low < BATTERY_CRITICAL_COUNT) low++;
+  }
+  return low >= BATTERY_CRITICAL_COUNT;
+}
+
 // ---------- LEDs ----------
 
 struct Color {
@@ -152,38 +171,142 @@ static void ledFlash() {
   flashStartMs = millis();
 }
 
+// Sets the NeoPixel(s) on a pin. A single pixel takes the colour. On a ring, pixel
+// number `lit` (0-based) takes it and the others are dark; lit < 0 lights all of them.
+static void pixelsWrite(uint8_t pin, Color c, int lit = -1) {
+#if NEO_PIXELS > 1
+  rmt_data_t data[24 * NEO_PIXELS];
+  if (!rmtInit(pin, RMT_TX_MODE, RMT_MEM_NUM_BLOCKS_1, 10000000)) return;
+  int i = 0;
+  for (int p = 0; p < NEO_PIXELS; p++) {
+    bool on = lit < 0 || p == lit;
+    uint8_t grb[3] = {on ? c.g : (uint8_t)0, on ? c.r : (uint8_t)0, on ? c.b : (uint8_t)0};
+    for (uint8_t byte : grb) {
+      for (int bit = 7; bit >= 0; bit--, i++) {
+        bool one = byte & (1 << bit);
+        data[i].level0 = 1;
+        data[i].duration0 = one ? 8 : 4;  // 0.8 / 0.4 us
+        data[i].level1 = 0;
+        data[i].duration1 = one ? 4 : 8;  // 0.4 / 0.8 us
+      }
+    }
+  }
+  rmtWrite(pin, data, 24 * NEO_PIXELS, RMT_WAIT_FOR_EVER);
+#else
+  rgbLedWrite(pin, c.r, c.g, c.b);
+#endif
+}
+
 // Writes on a change, and now and then: the LED may have missed a value.
 class Led {
  public:
-  explicit Led(uint8_t pin) : pin(pin) {}
+  explicit Led(uint8_t pin, bool ring = false) : pin(pin), ring(ring) {}
 
-  void show(Color c) {
-    int32_t value = (c.r << 16) | (c.g << 8) | c.b;
+  // lit: see pixelsWrite(); only used for the ring
+  void show(Color c, int lit = -1) {
+    int32_t value = ((c.r << 16) | (c.g << 8) | c.b) ^ ((lit + 1) << 24);
     if (value == shown && millis() - writtenMs < 500) return;
     shown = value;
     writtenMs = millis();
-    rgbLedWrite(pin, c.r, c.g, c.b);
+    if (ring) pixelsWrite(pin, c, lit);
+    else rgbLedWrite(pin, c.r, c.g, c.b);
   }
 
  private:
   uint8_t pin;
+  bool ring;
   int32_t shown = 0;
   uint32_t writtenMs = 0;
 };
 
 // Call from loop(). A registered player's onboard LED shows the same as the
 // NeoPixel. Before that it shows idle, or blue for a moment after ledFlash().
-static void ledsShow(PixelColor color, bool registered, Color idle) {
-  static Led pixel(PIN_NEO_DATA);
+// lit: see pixelsWrite(); a ring without it is lit all over, dimmed.
+static void ledsShow(PixelColor color, int lit, bool registered, Color idle) {
+  static Led pixel(PIN_NEO_DATA, NEO_PIXELS > 1);
   static Led onboard(PIN_STATUS_LED);
   if (flashing && millis() - flashStartMs >= 150) flashing = false;
 
   Color c = {color == PixelColor::Red ? PIXEL_BRIGHTNESS : (uint8_t)0,
              color == PixelColor::Green ? PIXEL_BRIGHTNESS : (uint8_t)0, 0};
-  pixel.show(c);
+  if (NEO_PIXELS > 1 && lit >= 0) {
+    pixel.show(c, lit);
+  } else if (NEO_PIXELS > 1) {
+    pixel.show({(uint8_t)(c.r * RING_FILL_BRIGHTNESS / PIXEL_BRIGHTNESS), (uint8_t)(c.g * RING_FILL_BRIGHTNESS / PIXEL_BRIGHTNESS), 0});
+  } else {
+    pixel.show(c);
+  }
   if (registered) onboard.show(c);
   else onboard.show(!USE_STATUS_LED ? LED_OFF : flashing ? LED_BLUE : idle);
 }
+
+// ---------- timed lights ----------
+
+// Runs the light the hub asked for. The hub sends a command only when something changes;
+// timing (how long, blinking, the circle of a ring) and switching off on a press are done here.
+// The same code runs on the hub for its own LED.
+class LightEngine {
+ public:
+  bool registered = false;  // kept while the hub is lost, like the player slot
+
+  // nowUs: when the command arrived
+  void apply(const LightCmd &c, int64_t nowUs) {
+    cmd = c;
+    registered = c.registered;
+    onUs = nowUs;
+    active = c.color != PixelColor::Off;
+    if (active) {
+      litId = c.id;
+      litUs = nowUs;
+      lit = true;
+    }
+  }
+
+  void clear() {
+    active = false;
+    lit = false;
+  }
+
+  // A button press: which light was showing and for how long. Switches the light off if it asks for it.
+  void press(int64_t pressUs, uint16_t &id, uint32_t &sinceUs) {
+    id = lit ? litId : 0;
+    sinceUs = !lit ? NO_LIGHT : pressUs > litUs ? (uint32_t)(pressUs - litUs) : 0;
+    if (active && cmd.offOnPress) active = false;
+  }
+
+  bool showing() {
+    update(esp_timer_get_time());
+    return active;
+  }
+
+  // What the LEDs show now: the colour, and for a ring running round the pixel that is lit (-1 = all).
+  void frame(PixelColor &color, int &pixel) {
+    int64_t nowUs = esp_timer_get_time();
+    update(nowUs);
+    color = PixelColor::Off;
+    pixel = -1;
+    if (!active) return;
+    uint32_t elapsedMs = (nowUs - onUs) / 1000;
+    color = cmd.color;
+    if (cmd.pattern == LightPattern::Blink && (elapsedMs / BLINK_HALF_MS) % 2) color = PixelColor::Off;
+    if (cmd.pattern == LightPattern::Run && NEO_PIXELS > 1 && cmd.durationMs) {
+      uint32_t step = elapsedMs * NEO_PIXELS / cmd.durationMs;
+      pixel = step < NEO_PIXELS ? step : NEO_PIXELS - 1;
+    }
+  }
+
+ private:
+  LightCmd cmd;
+  bool active = false;
+  int64_t onUs = 0;
+  bool lit = false;  // a light has been shown: litId, litUs
+  uint16_t litId = 0;
+  int64_t litUs = 0;
+
+  void update(int64_t nowUs) {
+    if (active && cmd.durationMs && nowUs - onUs >= (int64_t)cmd.durationMs * 1000) active = false;
+  }
+};
 
 // ---------- power ----------
 
@@ -208,7 +331,7 @@ static void printStartReason() {
 // Switches all LEDs off and sleeps until the own button is pressed. Does not return.
 static void deepSleep() {
   Serial.println("deep sleep, press the button to wake");
-  rgbLedWrite(PIN_NEO_DATA, 0, 0, 0);
+  pixelsWrite(PIN_NEO_DATA, LED_OFF);
   rgbLedWrite(PIN_STATUS_LED, 0, 0, 0);
   delay(2);  // let the LEDs latch
   // Low and held: no NeoPixel power, and no noise that could light an LED.
@@ -240,6 +363,13 @@ static void deepSleep() {
   esp_sleep_enable_ext1_wakeup_io(wakePins, ESP_EXT1_WAKEUP_ANY_LOW);
   Serial.flush();
   esp_deep_sleep_start();
+}
+
+// Call in setup(): a buzzer woken with an empty battery goes straight back to sleep.
+static inline void sleepIfBatteryCritical() {
+  if (!isCritical(readBatteryMv())) return;
+  Serial.printf("battery empty, %u mV\n", readBatteryMv());
+  deepSleep();
 }
 
 // ---------- serial ----------

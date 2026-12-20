@@ -35,7 +35,7 @@ class ActionGame {
   uint8_t level = 1;
   uint8_t countdown = 0;
   uint16_t missing = 0;  // Paused: slots that are offline
-  uint16_t lightId = 0;  // counts light commands, a node's ACK echoes it
+  uint16_t lightId = 0;  // counts timed lights (1..0x7FFF); the command's seq, a node's ACK and Buzz name it
 
   bool changed = false;
   const char *event = "";
@@ -145,21 +145,22 @@ class ActionGame {
 
   bool needsAck(uint8_t slot) const { return phase == ActionPhase::Lighting && (open & ~confirmed & slotBit(slot)); }
 
-  void press(uint8_t slot, int64_t pressUs) {
+  // A press. The buzzer says which light it showed (litId) and how long after it came on the press was,
+  // measured on the buzzer itself: the radio delay does not matter. pressUs is on the hub's clock.
+  void press(uint8_t slot, int64_t pressUs, uint16_t litId, uint32_t sinceLightUs) {
     if (!running() || phase == ActionPhase::Countdown || phase == ActionPhase::Paused) return;
     bool stepRunning = phase == ActionPhase::Lighting || phase == ActionPhase::Lit;
-    if (!stepRunning || !(open & slotBit(slot)) || pressUs < commandUs) {
+    if (!stepRunning || !(open & slotBit(slot)) || litId != lightId) {  // dark, or an old light
       if (stepRunning && (lights & slotBit(slot)) && !(open & slotBit(slot))) return;  // hit twice
       result.wrong++;
       changed = true;
       return;
     }
-    if (deadlineUs && pressUs > deadlineUs) return;  // too late: counted as a miss
+    if (sinceLightUs > lightMs() * 1000) return;  // too late: counted as a miss
     open &= ~slotBit(slot);
-    int64_t lit = (confirmed & slotBit(slot)) ? litUs[slot] : commandUs;
+    if (!(confirmed & slotBit(slot))) litUs[slot] = pressUs - sinceLightUs;  // the ACK has not arrived yet
     confirmed |= slotBit(slot);
-    litUs[slot] = lit;
-    uint32_t ms = pressUs > lit ? (pressUs - lit) / 1000 : 0;
+    uint32_t ms = sinceLightUs / 1000;
     result.reactions++;
     result.reactionSumMs += ms;
     if (!result.bestMs || ms < result.bestMs) result.bestMs = ms;
@@ -183,6 +184,32 @@ class ActionGame {
     }
     if ((missed & slotBit(slot)) && now() - missUs < (int64_t)ACTION_MISS_RED_MS * 1000) return PixelColor::Red;
     return PixelColor::Off;
+  }
+
+  // What a buzzer is to show, as one command. The buzzer does the timing: a light of a step ends
+  // after its time or when the button is pressed, a countdown blinks to its end.
+  LightCmd light(uint8_t slot) const {
+    LightCmd c;
+    if (!takesPart(slot)) return c;
+    c.registered = true;
+    if (phase == ActionPhase::Countdown) {
+      c.color = PixelColor::Green;
+      c.pattern = LightPattern::Blink;
+      c.durationMs = 4 * COUNTDOWN_STEP_MS;  // 3, 2, 1, go
+      return c;
+    }
+    PixelColor now = color(slot);
+    if (now == PixelColor::Green) {
+      c.color = now;
+      c.pattern = LightPattern::Run;
+      c.durationMs = lightMs();
+      c.offOnPress = true;
+      c.id = lightId;
+    } else if (now == PixelColor::Red) {
+      c.color = now;
+      c.durationMs = phase == ActionPhase::Over ? ACTION_END_RED_MS : ACTION_MISS_RED_MS;
+    }
+    return c;
   }
 
   bool takesPart(uint8_t slot) const { return phase != ActionPhase::Idle && (settings.mask & slotBit(slot)); }
@@ -214,7 +241,7 @@ class ActionGame {
   bool announced = false;
   bool flashEnd = false;
   int64_t litUs[ACTION_SLOTS] = {};
-  int64_t commandUs = 0, deadlineUs = 0, phaseUs = 0, phaseLenUs = 0;
+  int64_t deadlineUs = 0, phaseUs = 0, phaseLenUs = 0;
   int64_t startUs = 0, endUs = 0, missUs = 0;
 
   static int64_t now() { return esp_timer_get_time(); }
@@ -260,11 +287,11 @@ class ActionGame {
 
   void nextStep() {
     phase = ActionPhase::Lighting;
-    phaseUs = commandUs = now();
+    phaseUs = now();
     deadlineUs = 0;
     expired = false;
     confirmed = missed = 0;
-    if (++lightId == 0) lightId = 1;
+    if (++lightId == 0 || lightId >= 0x8000) lightId = 1;
     lights = open = pickLights(level >= settings.doubleLevel ? 2 : 1);
     changed = true;
   }

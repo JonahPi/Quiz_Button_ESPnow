@@ -19,8 +19,11 @@ static int64_t buzzPressUs;
 static uint32_t buzzSentMs;
 static uint8_t buzzRetries;
 static int8_t hubRssi;
-static PixelColor hubColor = PixelColor::Off;  // NeoPixel colour from the hub
-static bool registered = false;  // kept while the hub is lost, like the player slot
+static LightEngine light;          // the light the hub asked for; runs on its own
+static bool haveLight = false;     // lastLightSeq is valid
+static uint16_t lastLightSeq;      // a repeat of this command is acknowledged but not shown again
+static uint16_t buzzLitId;         // the light the press happened in, see MsgBuzz
+static uint32_t buzzSinceLightUs;
 
 // Burst test
 struct TestStats {
@@ -40,7 +43,8 @@ static void sendStatus(MsgType type, const uint8_t *mac) {
 }
 
 static void sendBuzz() {
-  MsgBuzz msg = {makeHeader(MsgType::Buzz, buzzSeq), (uint32_t)(esp_timer_get_time() - buzzPressUs)};
+  MsgBuzz msg = {makeHeader(MsgType::Buzz, buzzSeq), (uint32_t)(esp_timer_get_time() - buzzPressUs), buzzLitId,
+                 buzzSinceLightUs};
   radioSend(hubMac, msg);
   buzzSentMs = millis();
 }
@@ -49,6 +53,7 @@ static void startBuzz(int64_t pressUs) {
   buzzPending = true;
   buzzSeq++;
   buzzPressUs = pressUs;
+  light.press(pressUs, buzzLitId, buzzSinceLightUs);  // may switch the light off at once
   buzzRetries = 0;
   sendBuzz();
 }
@@ -103,7 +108,8 @@ static void disconnect() {
   if (buzzPending) finishBuzz(false, 0);
   esp_now_del_peer(hubMac);
   connected = false;
-  hubColor = PixelColor::Off;
+  haveLight = false;
+  light.clear();
 }
 
 static void press(int64_t pressUs) {
@@ -133,12 +139,21 @@ static void handleCommand(char cmd, long arg) {
       if (buzzPending) finishBuzz(false, 0);
       endTest();
     }
+  } else if (cmd == 'l') {
+    LightCmd demo;
+    demo.color = PixelColor::Green;
+    demo.pattern = LightPattern::Run;
+    demo.registered = light.registered;
+    demo.durationMs = arg > 0 && arg < 60000 ? arg : 3000;
+    light.apply(demo, esp_timer_get_time());
+    Serial.printf("green timed light, %u ms\n", demo.durationMs);
   } else if (cmd == 's') {
     printStartReason();
-    if (connected) Serial.printf("node %s, hub %s, %d dBm, pixel %d\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi, (int)hubColor);
+    if (connected) Serial.printf("node %s, hub %s, %d dBm, light %s\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi, light.showing() ? "on" : "off");
     else Serial.printf("node %s, searching for hub\n", ownMac().c_str());
+    Serial.printf("battery %u mV\n", readBatteryMv());
   } else {
-    Serial.println("commands: b = press, t [n] = burst test, x = stop, s = status");
+    Serial.println("commands: b = press, t [n] = burst test, x = stop, s = status, l [ms] = timed light");
   }
 }
 
@@ -161,12 +176,15 @@ static void handlePacket(const RxPacket &p) {
   hubRssi = p.rssi;
   activityMs = millis();
 
-  if (h.type == MsgType::State) {
-    MsgState msg;
-    memcpy(&msg, p.data, sizeof(msg));
-    hubColor = msg.color;
-    registered = msg.registered;
-    if (msg.ackWanted) radioSend(hubMac, makeHeader(MsgType::LightAck, h.seq));  // the LED follows in this loop
+  if (h.type == MsgType::Light) {
+    if (!haveLight || h.seq != lastLightSeq) {  // a repeat only needs its ACK again
+      MsgLight msg;
+      memcpy(&msg, p.data, sizeof(msg));
+      light.apply(fromMsg(msg), p.rxUs);
+      lastLightSeq = h.seq;
+      haveLight = true;
+    }
+    radioSend(hubMac, makeHeader(MsgType::LightAck, h.seq));  // the LED follows in this loop
   } else if (h.type == MsgType::Sleep) {
     radioSend(hubMac, makeHeader(MsgType::SleepAck, h.seq));
     delay(50);  // let the ACK go out
@@ -184,6 +202,7 @@ void setup() {
   serialBegin();
   powerBegin();
   button.begin();
+  sleepIfBatteryCritical();
   radioBegin();
   addPeer(BROADCAST);
   buzzSeq = (uint16_t)esp_random();  // so the first buzz after a restart is not seen as a duplicate
@@ -223,12 +242,26 @@ void loop() {
 
   runTest();
 
+  if (batteryCritical()) {
+    Serial.println("battery empty");
+    if (connected) sendStatus(MsgType::Heartbeat, hubMac);  // so /master shows why it left
+    delay(50);
+    deepSleep();
+  }
+
   // Only without a hub: with one, the hub decides for everybody.
   if (!connected && millis() - activityMs >= SLEEP_IDLE_MS) deepSleep();
 
-  Color searching = millis() % 1000 < 500 ? LED_RED : LED_OFF;
-  // NeoPixel: blinking red without a hub, otherwise what the hub says.
-  PixelColor blink = millis() % 1000 < 500 ? PixelColor::Red : PixelColor::Off;
-  ledsShow(connected ? hubColor : blink, registered, connected ? LED_GREEN : searching);
+  // NeoPixel: what the hub asked for. Blinking red while there is no hub and nothing else to show.
+  PixelColor color;
+  int pixel;
+  light.frame(color, pixel);
+  Color idle = LED_GREEN;
+  if (!connected && !light.showing()) {
+    bool on = millis() % 1000 < 500;
+    color = on ? PixelColor::Red : PixelColor::Off;
+    idle = on ? LED_RED : LED_OFF;
+  }
+  ledsShow(color, pixel, light.registered, idle);
   delay(1);
 }

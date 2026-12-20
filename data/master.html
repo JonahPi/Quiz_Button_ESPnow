@@ -9,6 +9,7 @@
 <body>
 <div id="offline">Not connected to the hub, retrying…</div>
 <div id="banner">…</div>
+<div id="battery" class="warn" role="alert" hidden></div>
 <div id="stage" hidden>
   <div id="big"></div>
   <div id="dot"></div>
@@ -102,7 +103,7 @@ function connect() {
 function setOnline(online) {
   $('offline').hidden = online;
   $('offline').textContent = state && state.event === 'sleep'
-    ? 'Buzzers are asleep. Press each button to wake them.'
+    ? (state.hubBatteryEmpty ? 'The hub battery is empty. Charge it.' : 'Buzzers are asleep. Press each button to wake them.')
     : 'Not connected to the hub, retrying…';
   if (!online) document.querySelectorAll('button:not(#sound), input').forEach(el => el.disabled = true);
 }
@@ -129,6 +130,19 @@ function playerRow(id) {
 function battery(mv) {
   if (!mv) return '';
   return ', ' + (mv / 1000).toFixed(2) + ' V' + (mv < state.lowBatteryMv ? ' – LOW BATTERY' : '');
+}
+
+// Warning at the top: every buzzer that is low, or has switched itself off.
+function batteryWarning() {
+  const name = id => state.players[id - 1].name;
+  const hub = state.players.find(p => p.hub);
+  const all = [{ label: hub ? 'Hub (' + hub.name + ')' : 'Hub', mv: state.hubBatteryMv },
+    ...state.devices.map(d => ({ label: d.player ? name(d.player) : d.mac, mv: d.batteryMv, off: !d.online }))];
+  // Below 2.5 V there is no battery or no voltage divider.
+  const low = all.filter(d => d.mv >= 2500 && d.mv < state.lowBatteryMv);
+  $('battery').hidden = !low.length;
+  $('battery').textContent = low.map(d => '⚠ ' + d.label + ': ' + (d.mv / 1000).toFixed(2) + ' V, ' +
+    (d.off && d.mv < state.criticalBatteryMv ? 'switched off, charge it' : 'battery low')).join(' · ');
 }
 
 function seconds(ms) {
@@ -169,6 +183,7 @@ function render() {
       (state.mode === 'reaction' && state.averageMs ? ' Average reaction time ' + seconds(state.averageMs) : ''),
   }[s];
   renderStage();
+  batteryWarning();
 
   const reaction = state.mode === 'reaction';
   const action = state.mode === 'action';

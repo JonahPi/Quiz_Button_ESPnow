@@ -19,8 +19,12 @@ struct Node {
   int8_t rssi;
   uint32_t presses;
   uint32_t duplicates;  // retries of a press that had already arrived
-  PixelColor pixel;     // last colour sent
-  uint32_t pixelSentMs;
+  LightCmd light;       // last light command sent
+  bool lightValid;      // light was sent at least once since the node (re)appeared
+  bool lightAcked;
+  uint16_t lightSeq;
+  uint8_t lightResends;
+  uint32_t lightSentMs;
   bool sleepAcked;
 };
 
@@ -32,6 +36,9 @@ static bool actionMode = false;  // Buzzer Plus instead of quiz or reaction game
 static bool sleeping = false;  // telling the nodes to sleep
 static uint32_t sleepStartMs;
 static uint32_t activityMs = 0;  // last press or quizmaster command
+static bool hubBatteryEmpty = false;  // the reason for going to sleep
+static LightEngine hubLight;          // the hub's own LED, run like a node's
+static LightCmd hubLightCmd;          // what it was last told
 
 static Node *findOrAddNode(const uint8_t *mac) {
   Node *slot = nullptr;
@@ -76,7 +83,10 @@ static void handlePacket(const RxPacket &p) {
   }
 
   if (h.type == MsgType::LightAck) {
-    action.confirm(n - nodes + 1, h.seq, p.rxUs - AIR_TIME_US);
+    if (h.seq == n->lightSeq && !n->lightAcked) {
+      n->lightAcked = true;
+      if (actionMode) action.confirm(n - nodes + 1, h.seq, p.rxUs - AIR_TIME_US);
+    }
     return;
   }
 
@@ -84,6 +94,8 @@ static void handlePacket(const RxPacket &p) {
     n->sleepAcked = true;
     return;
   }
+
+  if (h.type == MsgType::Hello) n->lightValid = false;  // a (re)started node knows nothing: tell it again
 
   if (h.type == MsgType::Buzz) {
     reply(*n, MsgType::BuzzAck, h.seq);  // always, the previous ACK may be lost
@@ -100,7 +112,7 @@ static void handlePacket(const RxPacket &p) {
     memcpy(&msg, p.data, sizeof(msg));
     if (!sleeping) {
       int64_t pressUs = p.rxUs - msg.pressAgeUs - AIR_TIME_US;
-      if (actionMode) action.press(n - nodes + 1, pressUs);
+      if (actionMode) action.press(n - nodes + 1, pressUs, msg.litId, msg.sinceLightUs);
       else game.press(n->mac, pressUs);
     }
     Serial.printf("BUZZ %s seq %u, press age %lu us, press time %lld us, %d dBm\n", macToString(n->mac).c_str(),
@@ -118,22 +130,52 @@ static void handlePacket(const RxPacket &p) {
   }
 }
 
-// Sends each node its NeoPixel colour on every change, and repeats it.
-static void sendPixels() {
-  static uint16_t seq = 0;
+// What a buzzer shows in the quiz and the reaction game: a colour until the next change.
+// mac == nullptr for the hub.
+static LightCmd quizLight(const uint8_t *mac) {
+  LightCmd c;
+  c.color = game.pixel(mac);
+  c.registered = game.isPlayer(mac);
+  return c;
+}
+
+static LightCmd wantedLight(uint8_t slot, const uint8_t *mac) {
+  return actionMode ? action.light(slot) : quizLight(mac);
+}
+
+// A node gets a command only when what it should show changes. The node times it itself.
+// The command is repeated until the node acknowledges it, so a lost packet costs milliseconds.
+static void sendLights() {
+  static uint16_t counter = 0x8000 | (esp_random() & 0x7FFF);  // seq of commands without an id
   for (Node &n : nodes) {
     if (!n.used || !n.online) continue;
-    uint8_t slot = &n - nodes + 1;
-    PixelColor color = actionMode ? action.color(slot) : game.pixel(n.mac);
-    bool light = actionMode && action.needsAck(slot);  // timed light: repeat until confirmed
-    uint32_t interval = light ? ACTION_LIGHT_RESEND_MS : STATE_INTERVAL_MS;
-    if (color == n.pixel && millis() - n.pixelSentMs < interval) continue;
-    n.pixel = color;
-    n.pixelSentMs = millis();
-    bool registered = actionMode ? action.takesPart(slot) : game.isPlayer(n.mac);
-    MsgHeader h = makeHeader(MsgType::State, light ? action.lightId : ++seq);
-    radioSend(n.mac, MsgState{h, color, registered, light});
+    LightCmd want = wantedLight(&n - nodes + 1, n.mac);
+    if (!n.lightValid || want != n.light) {
+      n.light = want;
+      n.lightValid = true;
+      n.lightAcked = false;
+      n.lightResends = 0;
+      n.lightSeq = want.id ? want.id : (counter = 0x8000 | ((counter + 1) & 0x7FFF));
+    } else if (n.lightAcked) {
+      continue;
+    } else if (millis() - n.lightSentMs < (n.lightResends < LIGHT_FAST_RESENDS ? LIGHT_RESEND_MS : LIGHT_SLOW_RESEND_MS)) {
+      continue;
+    } else if (n.lightResends < 255) {
+      n.lightResends++;
+    }
+    n.lightSentMs = millis();
+    radioSend(n.mac, toMsg(want, n.lightSeq));
   }
+}
+
+// The hub's own LED takes the same commands as a node.
+static void updateHubLight() {
+  LightCmd want = wantedLight(0, nullptr);
+  if (want == hubLightCmd) return;
+  hubLightCmd = want;
+  int64_t now = esp_timer_get_time();
+  hubLight.apply(want, now);
+  if (actionMode && want.id) action.confirm(0, want.id, now);
 }
 
 static void startSleep() {
@@ -161,8 +203,11 @@ static void runSleep() {
 static void hubPress(int64_t pressUs) {
   activityMs = millis();
   ledFlash();
+  uint16_t litId;
+  uint32_t sinceLightUs;
+  hubLight.press(pressUs, litId, sinceLightUs);  // may switch the light off at once
   if (!sleeping) {
-    if (actionMode) action.press(0, pressUs);
+    if (actionMode) action.press(0, pressUs, litId, sinceLightUs);
     else game.press(nullptr, pressUs);
   }
   Serial.printf("BUZZ hub button, press time %lld us\n", pressUs);
@@ -231,6 +276,9 @@ static String stateJson() {
   doc["dot"] = game.state != GameState::Dot ? "" : game.dotRed ? "red" : "green";
   doc["seq"] = game.seq + action.seq;
   doc["lowBatteryMv"] = LOW_BATTERY_MV;
+  doc["criticalBatteryMv"] = CRITICAL_BATTERY_MV;
+  doc["hubBatteryMv"] = readBatteryMv();
+  doc["hubBatteryEmpty"] = hubBatteryEmpty;
 
   JsonArray players = doc["players"].to<JsonArray>();
   for (uint8_t i = 0; i < game.count; i++) {
@@ -255,11 +303,38 @@ static String stateJson() {
     o["mac"] = macToString(n.mac);
     o["online"] = n.online;
     o["batteryMv"] = n.batteryMv;
+    for (uint8_t i = 0; i < game.count; i++) {
+      if (!game.players[i].isHub && memcmp(game.players[i].mac, n.mac, 6) == 0) o["player"] = i + 1;
+    }
   }
 
   String out;
   serializeJson(doc, out);
   return out;
+}
+
+// Sleep that the hub starts on its own, in any state.
+static void sleepNow() {
+  action.reset();
+  actionMode = false;
+  game.idleSleep();  // tells the pages
+  startSleep();
+}
+
+// Pushes the state when a buzzer drops below the warning level or recovers,
+// as nothing else may happen for a long time.
+static void watchBatteries() {
+  static uint32_t checkedMs = 0;
+  static uint16_t shown = 0;  // bit per slot, 0 = hub
+  if (millis() - checkedMs < BATTERY_CHECK_MS) return;
+  checkedMs = millis();
+  uint16_t own = readBatteryMv();
+  uint16_t low = own >= NO_BATTERY_MV && own < LOW_BATTERY_MV ? 1 : 0;
+  for (const Node &n : nodes) {
+    if (n.used && n.batteryMv >= NO_BATTERY_MV && n.batteryMv < LOW_BATTERY_MV) low |= 1 << (&n - nodes + 1);
+  }
+  if (low != shown) game.changed = true;
+  shown = low;
 }
 
 // Changeable when no game is running.
@@ -337,6 +412,7 @@ void setup() {
   serialBegin();
   powerBegin();
   button.begin();
+  sleepIfBatteryCritical();
   radioBegin(WIFI_AP_STA);
   webBegin();
   Serial.printf("hub %s, fw %u, channel %u\n", ownMac().c_str(), FW_VERSION, WIFI_CHANNEL);
@@ -372,11 +448,14 @@ void loop() {
 
   if (!sleeping && millis() - activityMs >= SLEEP_IDLE_MS) {
     Serial.println("idle, going to sleep");
-    action.reset();
-    actionMode = false;
-    game.idleSleep();
-    startSleep();
+    sleepNow();
   }
+  if (!sleeping && batteryCritical()) {
+    Serial.println("battery empty, going to sleep");
+    hubBatteryEmpty = true;
+    sleepNow();
+  }
+  watchBatteries();
 
   if (webClientJoined) {
     webClientJoined = false;
@@ -393,10 +472,12 @@ void loop() {
   if (sleeping) {
     runSleep();
   } else {
-    sendPixels();
-    PixelColor own = actionMode ? action.color(0) : game.pixel(nullptr);
-    ledsShow(own, actionMode ? action.takesPart(0) : game.isPlayer(nullptr), LED_WHITE);
-    if (actionMode && action.needsAck(0)) action.confirm(0, action.lightId, esp_timer_get_time());
+    sendLights();
+    updateHubLight();
+    PixelColor color;
+    int pixel;
+    hubLight.frame(color, pixel);
+    ledsShow(color, pixel, hubLight.registered, LED_WHITE);
   }
   delay(1);
 }

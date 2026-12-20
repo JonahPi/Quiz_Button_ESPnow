@@ -83,7 +83,7 @@ In Workout there are no lives. Misses are only counted, and levels advance as ab
 
 | Situation | LED |
 |---|---|
-| Hit me | green |
+| Hit me | green. On a buzzer with a **16 pixel ring**, one green pixel runs once round the ring, in exactly the time the player has to hit. The ring is all dark again when the light is hit or the time is up |
 | Countdown | blinking green |
 | Missed | short red on the missed buzzer |
 | Run over | all red for 2 s |
@@ -101,17 +101,18 @@ The light-on sound is short and clearly different from the hit sound, so the pla
 
 ## 8. Rules for fair timing
 
-- The light time starts when the buzzer's LED actually comes on, not when the hub decides to light it.
-- A hit counts if the **press** happened in time, even if the radio message arrives a little later.
+- The light time starts when the buzzer's LED actually comes on, not when the hub decides to light it. The buzzer measures it itself: its `BUZZ` message carries the time from light on to press, so the radio delay does not matter.
+- A hit counts if the **press** happened in time (within the light time on the buzzer), even if the radio message arrives a little later.
+- The buzzer switches its light off by itself after the light time and when its button is pressed.
 - If a target goes offline during a run, the run pauses and the phone names the buzzer. The step is repeated without penalty.
 
 ## 9. What this needs (not part of the planning)
 
 | Topic | Consequence |
 |---|---|
-| Light command | Today the hub repeats each colour every 200 ms without confirmation. Timed lights need a confirmed message, so **all buzzers need new firmware** |
+| Light command | The hub sends one confirmed `LIGHT` command per change (colour, pattern, duration, switch off on press); the buzzer does the timing (FSD 7). **All buzzers need protocol version 5**, so reflash hub and every buzzer |
 | Range | Buzzers are up to about 3 m apart, so little risk is expected. Still test with the real placement: links of −70 to −86 dBm have been seen with the reduced transmit power |
-| Visibility | One NeoPixel may be weak in daylight or seen from the side. A diffuser dome is advisable |
+| Visibility | One NeoPixel may be weak in daylight or seen from the side. A diffuser dome is advisable, or a 16 pixel ring (see FSD 9.0) |
 | Best scores | Stored in the hub's settings memory, which survives flashing the web files |
 | Idle sleep | Presses reset the 30 min timer, so no change |
 

@@ -52,7 +52,6 @@ constexpr uint32_t ACTION_GAP_MIN_MS = 500;    // random pause before a light
 constexpr uint32_t ACTION_GAP_MAX_MS = 1500;
 constexpr uint32_t ACTION_BREAK_MS = 3000;     // between levels
 constexpr uint32_t ACTION_ACK_TIMEOUT_MS = 1000;
-constexpr uint32_t ACTION_LIGHT_RESEND_MS = 20;
 constexpr uint32_t ACTION_HIT_GRACE_MS = 150;  // wait for a press that was in time
 constexpr uint32_t ACTION_MISS_RED_MS = 500;
 constexpr uint32_t ACTION_END_RED_MS = 2000;
@@ -60,8 +59,19 @@ constexpr uint32_t ACTION_END_RED_MS = 2000;
 // NeoPixel
 constexpr uint32_t START_RED_MS = 1000;    // game start: red, presses do not count yet
 constexpr uint32_t START_GREEN_MS = 1000;  // then green, then off
-constexpr uint32_t STATE_INTERVAL_MS = 200;  // colour is repeated in case a packet is lost
+constexpr uint32_t BLINK_HALF_MS = 200;      // a blinking light is on and off for this long
+// A light command is repeated until the node acknowledges it: quickly at first, then slowly.
+constexpr uint32_t LIGHT_RESEND_MS = 20;
+constexpr uint8_t LIGHT_FAST_RESENDS = 25;
+constexpr uint32_t LIGHT_SLOW_RESEND_MS = 200;
 constexpr uint8_t PIXEL_BRIGHTNESS = 200;  // 0..255, NeoPixel and, for players, onboard LED
+
+// Number of NeoPixels on this buzzer: 1, or 16 for a ring. Set when building, not here:
+//   .\tools\build.ps1 node COM12 -Pixels 16
+#ifndef NEO_PIXELS
+#define NEO_PIXELS 1
+#endif
+constexpr uint8_t RING_FILL_BRIGHTNESS = 60;  // ring lit all over (a single colour): easier on the battery
 
 // Deep sleep (FSD 5.1)
 // Hub: no press and no quizmaster command. Node: no hub and no own press.
@@ -78,9 +88,13 @@ constexpr uint32_t TEST_PRESS_INTERVAL_MS = 100;
 constexpr uint16_t TEST_DEFAULT_PRESSES = 200;
 
 // Battery
-constexpr bool BATTERY_MONITOR = false;  // set true once the voltage divider is fitted
+constexpr bool BATTERY_MONITOR = true;   // set true once the voltage divider is fitted
 constexpr uint8_t BATTERY_DIVIDER = 2;
-constexpr uint16_t LOW_BATTERY_MV = 3500;
+constexpr uint16_t LOW_BATTERY_MV = 3500;       // warning on /master
+constexpr uint16_t CRITICAL_BATTERY_MV = 3300;  // below: deep sleep to protect the cell
+constexpr uint16_t NO_BATTERY_MV = 2500;        // below: no cell or no divider, ignored
+constexpr uint32_t BATTERY_CHECK_MS = 1000;
+constexpr uint8_t BATTERY_CRITICAL_COUNT = 10;  // readings in a row: the voltage dips under load
 
 // Button
 constexpr uint32_t RELEASE_DEBOUNCE_MS = 30;
