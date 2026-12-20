@@ -137,6 +137,7 @@ static void handleCommand(char cmd, long arg) {
     printStartReason();
     if (connected) Serial.printf("node %s, hub %s, %d dBm, pixel %d\n", ownMac().c_str(), macToString(hubMac).c_str(), hubRssi, (int)hubColor);
     else Serial.printf("node %s, searching for hub\n", ownMac().c_str());
+    Serial.printf("battery %u mV\n", readBatteryMv());
   } else {
     Serial.println("commands: b = press, t [n] = burst test, x = stop, s = status");
   }
@@ -184,6 +185,7 @@ void setup() {
   serialBegin();
   powerBegin();
   button.begin();
+  sleepIfBatteryCritical();
   radioBegin();
   addPeer(BROADCAST);
   buzzSeq = (uint16_t)esp_random();  // so the first buzz after a restart is not seen as a duplicate
@@ -222,6 +224,13 @@ void loop() {
   }
 
   runTest();
+
+  if (batteryCritical()) {
+    Serial.println("battery empty");
+    if (connected) sendStatus(MsgType::Heartbeat, hubMac);  // so /master shows why it left
+    delay(50);
+    deepSleep();
+  }
 
   // Only without a hub: with one, the hub decides for everybody.
   if (!connected && millis() - activityMs >= SLEEP_IDLE_MS) deepSleep();

@@ -32,6 +32,7 @@ static bool actionMode = false;  // Buzzer Plus instead of quiz or reaction game
 static bool sleeping = false;  // telling the nodes to sleep
 static uint32_t sleepStartMs;
 static uint32_t activityMs = 0;  // last press or quizmaster command
+static bool hubBatteryEmpty = false;  // the reason for going to sleep
 
 static Node *findOrAddNode(const uint8_t *mac) {
   Node *slot = nullptr;
@@ -231,6 +232,9 @@ static String stateJson() {
   doc["dot"] = game.state != GameState::Dot ? "" : game.dotRed ? "red" : "green";
   doc["seq"] = game.seq + action.seq;
   doc["lowBatteryMv"] = LOW_BATTERY_MV;
+  doc["criticalBatteryMv"] = CRITICAL_BATTERY_MV;
+  doc["hubBatteryMv"] = readBatteryMv();
+  doc["hubBatteryEmpty"] = hubBatteryEmpty;
 
   JsonArray players = doc["players"].to<JsonArray>();
   for (uint8_t i = 0; i < game.count; i++) {
@@ -255,11 +259,38 @@ static String stateJson() {
     o["mac"] = macToString(n.mac);
     o["online"] = n.online;
     o["batteryMv"] = n.batteryMv;
+    for (uint8_t i = 0; i < game.count; i++) {
+      if (!game.players[i].isHub && memcmp(game.players[i].mac, n.mac, 6) == 0) o["player"] = i + 1;
+    }
   }
 
   String out;
   serializeJson(doc, out);
   return out;
+}
+
+// Sleep that the hub starts on its own, in any state.
+static void sleepNow() {
+  action.reset();
+  actionMode = false;
+  game.idleSleep();  // tells the pages
+  startSleep();
+}
+
+// Pushes the state when a buzzer drops below the warning level or recovers,
+// as nothing else may happen for a long time.
+static void watchBatteries() {
+  static uint32_t checkedMs = 0;
+  static uint16_t shown = 0;  // bit per slot, 0 = hub
+  if (millis() - checkedMs < BATTERY_CHECK_MS) return;
+  checkedMs = millis();
+  uint16_t own = readBatteryMv();
+  uint16_t low = own >= NO_BATTERY_MV && own < LOW_BATTERY_MV ? 1 : 0;
+  for (const Node &n : nodes) {
+    if (n.used && n.batteryMv >= NO_BATTERY_MV && n.batteryMv < LOW_BATTERY_MV) low |= 1 << (&n - nodes + 1);
+  }
+  if (low != shown) game.changed = true;
+  shown = low;
 }
 
 // Changeable when no game is running.
@@ -337,6 +368,7 @@ void setup() {
   serialBegin();
   powerBegin();
   button.begin();
+  sleepIfBatteryCritical();
   radioBegin(WIFI_AP_STA);
   webBegin();
   Serial.printf("hub %s, fw %u, channel %u\n", ownMac().c_str(), FW_VERSION, WIFI_CHANNEL);
@@ -372,11 +404,14 @@ void loop() {
 
   if (!sleeping && millis() - activityMs >= SLEEP_IDLE_MS) {
     Serial.println("idle, going to sleep");
-    action.reset();
-    actionMode = false;
-    game.idleSleep();
-    startSleep();
+    sleepNow();
   }
+  if (!sleeping && batteryCritical()) {
+    Serial.println("battery empty, going to sleep");
+    hubBatteryEmpty = true;
+    sleepNow();
+  }
+  watchBatteries();
 
   if (webClientJoined) {
     webClientJoined = false;

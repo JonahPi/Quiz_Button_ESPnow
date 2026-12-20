@@ -78,9 +78,13 @@ constexpr uint32_t TEST_PRESS_INTERVAL_MS = 100;
 constexpr uint16_t TEST_DEFAULT_PRESSES = 200;
 
 // Battery
-constexpr bool BATTERY_MONITOR = false;  // set true once the voltage divider is fitted
+constexpr bool BATTERY_MONITOR = true;   // set true once the voltage divider is fitted
 constexpr uint8_t BATTERY_DIVIDER = 2;
-constexpr uint16_t LOW_BATTERY_MV = 3500;
+constexpr uint16_t LOW_BATTERY_MV = 3500;       // warning on /master
+constexpr uint16_t CRITICAL_BATTERY_MV = 3300;  // below: deep sleep to protect the cell
+constexpr uint16_t NO_BATTERY_MV = 2500;        // below: no cell or no divider, ignored
+constexpr uint32_t BATTERY_CHECK_MS = 1000;
+constexpr uint8_t BATTERY_CRITICAL_COUNT = 10;  // readings in a row: the voltage dips under load
 
 // Button
 constexpr uint32_t RELEASE_DEBOUNCE_MS = 30;

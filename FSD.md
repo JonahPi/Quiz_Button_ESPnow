@@ -181,7 +181,9 @@ These are estimates; measure on the first build (milestone M5).
 
 - Before soldering a battery, check in the data of the actual SuperMini board: pad polarity, charge current and what the charge LED shows. SuperMini boards come from several makers and may differ.
 - Use a single-cell 3.7 V lithium battery, preferably with a protection circuit.
-- Low battery warning on the quizmaster page below **3.5 V** (adjustable constant).
+- Low battery warning on the quizmaster page below **3.5 V** (`LOW_BATTERY_MV`): a line at the top names every buzzer concerned. Deep sleep below **3.3 V** (`CRITICAL_BATTERY_MV`, see 5.1).
+- Voltages are only measured with `BATTERY_MONITOR` set in `config.h`. Flash a board without the voltage divider with it set to `false`: its `D0` floats and could send it to sleep.
+- Divider check on the first fully equipped node (2026-12-20): node 3.855 V, multimeter 3.83 V.
 - While awake, the radio stays on. Light sleep between presses is a possible later addition.
 
 ### 5.1 Deep sleep
@@ -195,7 +197,7 @@ There is no on/off switch: "off" means deep sleep.
 | **Sleep all** on `/master`, offered once a game has finished (`GAME_OVER`), with confirmation | hub sends `SLEEP` to all nodes, waits for their `SLEEP_ACK` (max. 1 s), informs the web pages, then sleeps itself |
 | Idle time elapsed (default 30 min) | same sequence, started by the hub. Idle = no press on **any** buzzer and no quizmaster command |
 | Node without hub | a node that has had no hub contact and no press of its own for the idle time sleeps on its own |
-| Battery below 3.3 V | the device sleeps to protect the cell |
+| Battery below 3.3 V for 10 s, or at start-up | the device sleeps to protect the cell. A node reports the voltage to the hub first; the hub puts all buzzers to sleep, as there is no game without it. Readings below 2.5 V are ignored |
 
 - The idle time is set in the code: `SLEEP_IDLE_MINUTES` in `include/config.h` (default 30). Hub and nodes use the same value, so reflash all of them after a change.
 - The timer is system-wide, so a running game never loses a single quiet player.

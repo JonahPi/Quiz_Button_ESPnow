@@ -132,6 +132,22 @@ static inline uint16_t readBatteryMv() {
   return sum / 8 * BATTERY_DIVIDER;
 }
 
+static inline bool isCritical(uint16_t mv) {
+  return mv >= NO_BATTERY_MV && mv < CRITICAL_BATTERY_MV;
+}
+
+// Call from loop(). True once the battery has stayed critically low.
+static inline bool batteryCritical() {
+  static uint32_t checkedMs = 0;
+  static uint8_t low = 0;
+  if (millis() - checkedMs >= BATTERY_CHECK_MS) {
+    checkedMs = millis();
+    if (!isCritical(readBatteryMv())) low = 0;
+    else if (low < BATTERY_CRITICAL_COUNT) low++;
+  }
+  return low >= BATTERY_CRITICAL_COUNT;
+}
+
 // ---------- LEDs ----------
 
 struct Color {
@@ -240,6 +256,13 @@ static void deepSleep() {
   esp_sleep_enable_ext1_wakeup_io(wakePins, ESP_EXT1_WAKEUP_ANY_LOW);
   Serial.flush();
   esp_deep_sleep_start();
+}
+
+// Call in setup(): a buzzer woken with an empty battery goes straight back to sleep.
+static inline void sleepIfBatteryCritical() {
+  if (!isCritical(readBatteryMv())) return;
+  Serial.printf("battery empty, %u mV\n", readBatteryMv());
+  deepSleep();
 }
 
 // ---------- serial ----------
