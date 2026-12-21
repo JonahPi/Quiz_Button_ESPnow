@@ -1,7 +1,7 @@
 # QuizEspNow – Functional Specification (FSD)
 
-Status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep on command tested with 1 hub + 1 node on USB (2026-12-18): all LEDs dark, wake by button; idle sleep implemented (30 min), worked on both nodes (2026-12-18, 14.2); low-battery sleep and `/board` open**
-Date: 2026-12-18
+Status 2026-12-21: **protocol 5 (node-timed lights), the 16 pixel NeoPixel ring, the low battery warning and low-battery deep sleep are done and tested with 1 hub + 3 nodes (quiz, reaction game and Buzzer Plus work). `/board` is still open. New to the project? Read section 12 (architecture, build flow, pitfalls, state of the project).** Earlier status: **M1 done (results in 14.1). Game logic, arbitration, access point and `/master` implemented; full game with 1 hub + 1 node tested over serial (2026-12-17), web page on a phone not yet. Deep sleep on command tested with 1 hub + 1 node on USB (2026-12-18): all LEDs dark, wake by button; idle sleep implemented (30 min), worked on both nodes (2026-12-18, 14.2); low-battery sleep and `/board` open**
+Date: 2026-12-21
 
 ---
 
@@ -13,6 +13,7 @@ A wireless quiz buzzer game:
 - One buzzer is also the **hub**: it runs the game and serves the user interface.
 - The buzzers talk to the hub over **ESP-NOW**.
 - The quizmaster controls the game from a **web page** served by the hub.
+- Besides the quiz, the same buzzers play the **reaction game** (10.1) and the single-player action game **Buzzer Plus** (10.2, specified in [FSD_BuzzerPlus.md](FSD_BuzzerPlus.md)).
 - A **second screen** (most likely a laptop) shows the scoreboard and plays the sounds.
 
 ### Version scope
@@ -68,6 +69,8 @@ Buzzer nodes only report presses. The web pages only send commands and display t
 - 3.7 V single-cell LiPo with protection circuit, no on/off switch.
 - Battery voltage divider (2× 200 kΩ) from BAT+ to `D0`; there is no charger status GPIO.
 - NeoPixel data on `D10`, NeoPixel power switch on `D3` (see 4.2). The PCB carries this circuit; the firmware uses it from v2.
+
+**Antenna modification (2026-12-21).** The onboard antenna of the SuperMini is weak (links of -85 to -98 dBm were seen at normal distance). A **3 cm piece of insulated wire** was added to the antenna of the ESP, which **improves the signal strength significantly**. Do this on every buzzer, the hub included, and **do not forget it when building or replacing a board**: a new board without the wire will be the weak link of the set. Keep the wire clear of metal, battery and other wires, and in the same position on every board. Details still to be written down here: where exactly the wire is attached, how it is routed, and the measured gain (compare the `s` command and the burst test `t` before and after, 12.1).
 
 Also on the SuperMini itself, used for bench tests without the PCB (see 12.1):
 - BOOT button on GPIO0.
@@ -223,6 +226,7 @@ Before sleeping, all LEDs (NeoPixel and onboard RGB LED) are switched off, and t
 - The hub opens a WPA2 access point: SSID `QuizHub`, password set in a config header, address `192.168.4.1`.
 - **Fixed Wi-Fi channel** (default 6, config constant). Access point and ESP-NOW share it, and all nodes use it.
 - Wi-Fi power save is disabled on all devices.
+- The buzzers carry the **3 cm wire antenna modification** (4.1). Reception depends on it more than on transmit power; raise the power only after checking the antenna.
 - Transmit power is limited to 8.5 dBm (`WIFI_TX_POWER`; 13 dBm was tried on 2026-12-20: nodes lost the connection even nearby): at full power the SuperMini boards with button and NeoPixel wired could not reach each other (2026-12-17). Check the range with this setting.
 - "No internet" warning when a phone or laptop joins: choose "stay connected".
 
@@ -361,6 +365,34 @@ Alternative to the quiz, selected on `/master` in `REGISTRATION` or `GAME_OVER`.
 - Timing constants are in `include/config.h`.
 - Sounds: countdown beeps, a short low buzz for a penalty, the buzz sound for a hit on a green dot, and after the winning hit also the fanfare.
 
+### 10.2 Buzzer Plus (action game)
+
+A single-player fitness game on 3 to 8 buzzers: a buzzer lights up green, the player hits it before the light goes out, and the light times get shorter level by level. It is selected on `/master` like the other games.
+
+**The game itself (rules, levels, light times, lives, workout mode, feedback, result) is specified in [FSD_BuzzerPlus.md](FSD_BuzzerPlus.md), which is authoritative for the game.** This document covers what the game needs from the system: the `LIGHT` message and node-side timing (7, 12.3), the ring animation (9.0) and the web commands (11.3).
+
+| Where | What |
+|---|---|
+| Game logic | `src/hub/action.h` (class `ActionGame`: steps, levels, lives, result; no radio, no web) |
+| Timings | `include/config.h`, constants `ACTION_*`. The light time of a step follows chapter 4 of FSD_BuzzerPlus.md |
+| Page | `data/action.js`, part of `/master` |
+| Hub glue | `hub/main.cpp`: `action.light(slot)` gives every buzzer its light, `action.press()` takes the presses |
+
+**Light time (chapter 4 of FSD_BuzzerPlus.md, `lightMs()` in `action.h`).** A level is `ACTION_STEPS_PER_LEVEL` (10) steps, with a break of `ACTION_BREAK_MS` (3 s) between levels.
+
+| Constant | Value | Meaning |
+|---|---|---|
+| `ACTION_LIGHT_SINGLE_MS` | 1500 | light time of level 1 (one light) |
+| `ACTION_LIGHT_DOUBLE_MS` | 1750 | light time of the first double-light level (default level 6, set on the phone) |
+| `ACTION_LEVEL_FACTOR` | 0.9 | each further level is 10 % shorter |
+| `ACTION_LIGHT_SINGLE_MIN_MS` | 400 | single-light levels never go below this |
+| `ACTION_LIGHT_DOUBLE_MIN_MS` | 750 | double-light levels never go below this |
+| `ACTION_DIFFICULTY_FACTOR` | 1.4 / 1.0 / 0.7 | easy / normal / hard scale all light times |
+
+With the defaults (normal, double lights from level 6) the light times are 1.5, 1.35, 1.2, 1.1, 1.0 s for levels 1 to 5 (exactly 1500, 1350, 1215, 1093, 984 ms), then 1.75, 1.6, 1.42, 1.28 s for levels 6 to 9. The pause before each step is `ACTION_GAP_MIN_MS` to `ACTION_GAP_MAX_MS` (0.5 to 1.5 s).
+
+The press is timed on the node (12.3), so a hit counts when the time from light-on to press is within the light time; the radio delay does not matter. `ACTION_HIT_GRACE_MS` (150 ms) is only the wait for a packet of a press that was in time.
+
 ## 11. Web interface
 
 ### 11.1 Pages
@@ -412,7 +444,11 @@ Browser → hub:
 {"cmd":"newGame"}  {"cmd":"newPlayers"}  {"cmd":"setTarget","value":7}  {"cmd":"sleep"}
 {"cmd":"setName","id":1,"name":"Anna"}
 {"cmd":"setMode","value":"reaction"}  {"cmd":"setMode","value":"quiz"}  {"cmd":"stop"}
+{"cmd":"setMode","value":"action"}
+{"cmd":"actionStart","workout":false,"minutes":2,"difficulty":1,"doubleLevel":6,"mask":14}  {"cmd":"actionStop"}
 ```
+
+For Buzzer Plus, `mode` in the state is `"action"` and an `action` object carries phase, level, score, lives, time left and the result (see `actionJson()` in `hub/main.cpp` and `data/action.js`; the game is described in [FSD_BuzzerPlus.md](FSD_BuzzerPlus.md)). `mask` is a bit per buzzer slot that takes part (bit 0 = hub, bit n = node n); `difficulty` is 0 easy, 1 normal, 2 hard.
 
 - The hub ignores commands that are invalid in the current state (protects against double taps).
 - Pages reconnect automatically, for example after the phone's screen was locked.
@@ -421,24 +457,32 @@ Browser → hub:
 ## 12. Software structure
 
 - Arduino framework (arduino-esp32 3.x), two roles (`hub`, `node`) from one shared source tree.
-- Build and flash with Arduino CLI (core `esp32:esp32` 3.3.7): `.\tools\build.ps1 hub COM11`, `.\tools\build.ps1 node COMx`.
+- Build and flash with Arduino CLI (core `esp32:esp32` 3.3.7): `.\tools\build.ps1 hub COM11`, `.\tools\build.ps1 node COMx` (details in 12.4).
+- Sections: 12.1 bench tests, 12.2 commissioning a new board, 12.3 architecture, 12.4 build and flash flow, 12.5 rules and pitfalls, 12.6 state of the project and how to continue.
 - `platformio.ini` describes the same two builds, but is **untested**: the ESP32 platform needs several GB, more than was free on the development PC.
 - Hub libraries: ESPAsyncWebServer and AsyncTCP (ESP32Async versions), ArduinoJson, LittleFS for the web files.
 
 ```
 Quiz_Button_ESPnow/
-  FSD.md
+  FSD.md                this document: the specification and the source of truth
+  FSD_BuzzerPlus.md     specification of the Buzzer Plus action game
   docs/                 schematics.py and the generated wiring SVGs
-  pcb/                  schematic (PDF) and 3D model (STEP) of the buzzer PCB
+  pcb/                  PCB: schematic (PDF), Gerber files, 3D model (STEP)
   platformio.ini        environments hub, node (untested)
-  tools/build.ps1       build and flash with Arduino CLI
+  tools/build.ps1       build and flash with Arduino CLI (12.4)
   tools/hosttest/       test of the light and game logic on a PC (`sh tools/hosttest/run.sh`, needs a C++ compiler)
-  include/protocol.h    shared message definitions
+  tools/neopixel_test/  stand-alone sketch: checks the button and NeoPixel wiring of a bare board
+  include/protocol.h    shared message definitions and the protocol version
   include/config.h      channel, SSID, password, pins, timing constants
-  include/common.h      radio, button, battery and status LED helpers
-  src/hub/              game state machine, ESP-NOW, web server
-  src/buzzer/           button, ESP-NOW, heartbeat (node firmware)
-  data/                 index.html, master.html, board.html, common JS/CSS
+  include/common.h      shared helpers: radio, button, battery, LEDs, LightEngine, deep sleep, serial
+  src/hub/main.cpp      hub: glue between radio, game logic, lights and web
+  src/hub/game.h        quiz and reaction game logic (no radio, no web)
+  src/hub/action.h      Buzzer Plus logic (no radio, no web)
+  src/hub/web.h         access point, web server, WebSocket
+  src/buzzer/main.cpp   node: button, link to the hub, heartbeat, light
+  data/                 web files, flashed to the hub's flash with the hub firmware:
+                        index.html, master.html (quizmaster), action.js (Buzzer Plus part of /master),
+                        sounds.js, style.css. board.html (scoreboard) does not exist yet
 ```
 
 ### 12.1 Bench tests without the PCB
@@ -490,6 +534,8 @@ For a factory-new ESP32-S3 SuperMini, as a new buzzer or a replacement. All comm
 
 #### For each new board
 
+0. Fit the **3 cm wire antenna** (4.1) before building the board into a buzzer, so it can be checked together with the first connection test.
+
 1. Decide the role: **hub** (exactly one per set) or **node**. The role is only set by what is flashed.
 2. Check `include/config.h`. All buzzers of a set must be built with the same settings. If you change one, reflash **all** of them.
 3. Connect the board by a USB **data** cable and find its port: `arduino-cli board list`. If several boards are connected, run it before and after plugging in the new one.
@@ -527,6 +573,160 @@ No pairing or configuration is needed: a node finds the hub by itself, and the h
 - Flash and check the bare board on USB first.
 - Check battery polarity and charge behaviour (section 5) before connecting a battery.
 - With the voltage divider fitted, `BATTERY_MONITOR` can be set to `true`; for battery use, `USE_STATUS_LED` should be `false`. Both are in `config.h` and apply to all buzzers built from it.
+
+### 12.3 Software architecture
+
+**Idea in one paragraph.** The hub is the only arbiter (section 3). Every buzzer, hub included, runs one cooperative `loop()`: it reads the button, drains a queue of received radio packets, runs its logic and writes its LEDs. Nothing blocks. The hub also owns the game state and pushes it as JSON to the web pages; the pages only send commands. The hub tells a node what to show with **one command per change** (colour, pattern, duration); the node runs it itself and reports presses with timing measured on the node.
+
+```
+ browsers (/master, later /board)
+     |  WebSocket /ws  (JSON: state out, commands in)
+ +---+--------------------------------------------+        +--------------------------------+
+ | HUB   src/hub/main.cpp                         |        | NODE   src/buzzer/main.cpp    |
+ |  web.h        AP + web server task -> webQueue |        |  Button -> BUZZ (retry to ACK) |
+ |  game.h       quiz, reaction game logic        | ESP-NOW|  HELLO / HEARTBEAT every 1-2 s |
+ |  action.h     Buzzer Plus logic                |<------>|  LIGHT in  -> LightEngine      |
+ |  nodes[]      table of known buzzers (by MAC)  |        |  LightEngine -> NeoPixel, LED  |
+ |  LightEngine  runs the hub's own LED           |        |  SLEEP, battery, idle timer    |
+ +---------------------+--------------------------+        +----------------+---------------+
+                       +--------- include/: protocol.h, config.h, common.h -----+
+```
+
+**Files and what they may depend on**
+
+| File | Responsibility | Depends on |
+|---|---|---|
+| `include/protocol.h` | message structs, message types, `PROTO_VERSION`, `isValidPacket()`, `LightCmd` | nothing (plain C++) |
+| `include/config.h` | every tunable constant, pins, `NEO_PIXELS` | `Arduino.h`, `WiFi.h` |
+| `include/common.h` | radio helpers and the receive queue, `Button`, battery, `Led`/`ledsShow()`, `LightEngine`, `deepSleep()`, serial commands | ESP32 SDK. Included by **exactly one** `.cpp` per build |
+| `src/hub/game.h` | quiz and reaction game: registration, arbitration, scores, names, which colour each buzzer shows | `config.h`, `protocol.h` only: no radio, no web, so it can be tested on a PC |
+| `src/hub/action.h` | Buzzer Plus: steps, levels, lives, results, which light each buzzer gets | same as `game.h` |
+| `src/hub/web.h` | access point, HTTP server, WebSocket, command queue | ESPAsyncWebServer, ArduinoJson, LittleFS |
+| `src/hub/main.cpp` | glue: node table, packet handling, sending lights, sleep, building the state JSON, executing commands | all of the above |
+| `src/buzzer/main.cpp` | node: link to the hub, presses, heartbeat, runs lights, sleep | `common.h` |
+| `data/*` | the web pages. `master.html` is the quizmaster page and holds the WebSocket client, `action.js` the Buzzer Plus part, `sounds.js` the Web Audio sounds | served from LittleFS |
+
+**Runtime model (both roles)**
+- Everything that changes game state runs in `loop()`. There is one loop, no locks.
+- The ESP-NOW receive callback runs in the Wi-Fi task: it validates the packet and copies it into `rxQueue` (16 entries) with the receive time. `loop()` drains it with `radioReceive()`.
+- The web server runs in its own task: `onWsEvent()` copies a command (max. 200 bytes of JSON) into `webQueue` (8 entries). `loop()` executes it in `gameCommand()`.
+- `loop()` ends with `delay(1)`. No logic may wait: a state machine records when something started (`esp_timer_get_time()`, microseconds) and checks it on every pass.
+- The hub measures all times on its own clock. A node never sends absolute times, only **ages** (press age) and **durations** (light on to press). There is no clock synchronisation.
+- The web pages get the **full state** on every change (`stateJson()`), and a new browser gets it on connect.
+
+**Identities**
+- A buzzer is identified by its **MAC address**. The hub keeps a table `nodes[]` (8 entries). The **slot** of a node is its index + 1; slot 0 is the hub itself. The slot is used by Buzzer Plus.
+- A **player** (quiz and reaction game) is a registered buzzer: player id 1 to 5 in the order of registration, with a name, score and colour. Players are kept in RAM (`Game.players[]`) and survive **New game**, not a restart.
+
+**Data flows**
+1. *A press in the quiz.* Node: `Button.pressed()` → `press()` → `startBuzz()` sends `BUZZ` with the press age, repeats every 10 ms until `BUZZ_ACK`. Hub: `handlePacket()` replies `BUZZ_ACK`, ignores duplicates, computes the press time on its own clock (receive time − press age − `AIR_TIME_US`) and calls `game.press()`. `game.update()` closes the 30 ms arbitration window; the state change sets `game.changed`; the end of `loop()` sends `stateJson()` to all browsers.
+2. *A quizmaster command.* Browser → WebSocket → `webQueue` → `gameCommand()` → a method of `Game` or `ActionGame` (invalid commands are ignored there) → `changed` → state JSON out.
+3. *A light.* Every pass, `sendLights()` asks `game.pixel()` or `action.light(slot)` what each buzzer should show. Only when that **changes** does it send a `LIGHT` command (colour, pattern, duration, flags), repeated until `LIGHT_ACK`. The node's `LightEngine` runs it: it ends a timed light after the duration, blinks, runs the circle of a ring, and for a Buzzer Plus light switches off at once on a press. The next `BUZZ` names the light (`litId`) and the time from light-on to press, measured on the node. The hub's own LED runs through the same `LightEngine` in `updateHubLight()`.
+4. *Sleep.* Hub or node decides (command, idle timer, empty battery); the hub sends `SLEEP` to all nodes, waits for `SLEEP_ACK` (max. 1 s), tells the pages (event `sleep`), then everybody calls `deepSleep()`. Only the own button wakes a buzzer (5.1).
+
+**Light patterns (`LightCmd`)**: *solid* (colour until the next command or the duration), *blink* (on/off every `BLINK_HALF_MS`), *run* (a ring runs one pixel once round in the duration; a single pixel is solid). A single pixel and a 16 pixel ring receive the same command; the build flag `NEO_PIXELS` only changes how `common.h` draws it (9.0).
+
+**Protocol history:** v3 `STATE` message (colour only, repeated every 200 ms); v5 `LIGHT` message as above (v4 was an intermediate step that was never released). Hub and nodes must run the **same** version.
+
+### 12.4 Build and flash flow
+
+Everything is done from the repository folder in **Windows PowerShell**. The tools are `arduino-cli` and the helper script `tools/build.ps1`.
+
+**One-time setup** (see 12.2 for the commands): Arduino CLI (used: 1.4.1), core `esp32:esp32` 3.3.7, libraries `ESP Async WebServer` (3.12.1), `Async TCP` (3.6.1) and `ArduinoJson` (7.4.3, the hub needs them), `Set-ExecutionPolicy -Scope Process Bypass` if scripts are blocked. The core brings `esptool` and `mklittlefs` along.
+
+**Commands**
+
+| Command | Effect |
+|---|---|
+| `.\tools\build.ps1 hub` | compile the hub firmware only (a quick check that the code builds) |
+| `.\tools\build.ps1 node` | compile the node firmware only |
+| `.\tools\build.ps1 hub COM12` | compile, flash the hub **and the web files** from `data/` |
+| `.\tools\build.ps1 node COM19` | compile and flash a node with a single NeoPixel |
+| `.\tools\build.ps1 node COM19 -Pixels 16` | the same for a buzzer with a 16 pixel ring (sets `NEO_PIXELS=16`) |
+
+**What `build.ps1` does**
+1. Arduino CLI wants a sketch folder, so it assembles one in `%TEMP%\quizbuzz\<role>`: it copies `include\*.h` and the role's folder (`src\hub` or `src\buzzer`) and adds an empty `<role>.ino`. The real code is in `main.cpp` (`setup()` and `loop()`).
+2. It compiles with `--fqbn esp32:esp32:esp32s3:USBMode=hwcdc,CDCOnBoot=cdc,FlashSize=4M,PartitionScheme=default` (ESP32-S3, native USB serial, 4 MB flash). `-Pixels n` (n > 1) adds `--build-property compiler.cpp.extra_flags=-DNEO_PIXELS=n`.
+3. With a port, it uploads the firmware (esptool, 921600 baud, then a hard reset).
+4. Hub only: it builds a LittleFS image of `data/` with `mklittlefs` (size `0x160000`) and writes it with `esptool` to offset `0x290000`, the `spiffs` partition of the `default` partition scheme. A change in a web file is therefore deployed by flashing the hub again; there is no separate command.
+
+**Flash order and rules**
+- **Hub and all nodes must come from the same commit and protocol version** (`PROTO_VERSION`). After any change to `protocol.h`, or to a value in `config.h` that both sides use, **reflash every buzzer**. A mismatch looks like "node keeps searching for the hub, hub sees no node".
+- Flash one board at a time. Before flashing, find the port with `arduino-cli board list` and **check the MAC** (below), so the right firmware goes on the right board. The ring buzzer must always be built with `-Pixels 16`; every other buzzer without.
+- Flash from a **committed** tree and note the commit, so the set can be rebuilt (see 12.6).
+
+**Find a board and its MAC** (the MAC is printed on flashing, and by `read-mac`):
+
+```powershell
+$esptool = (Get-ChildItem "$env:LOCALAPPDATA\Arduino15\packages\esp32\tools\esptool_py\*\esptool.exe" | Select-Object -Last 1).FullName
+arduino-cli board list                              # ports of the connected boards
+& $esptool --chip esp32s3 --port COM19 read-mac     # MAC of the board on that port
+```
+
+**After flashing: check that it runs**
+- The board may stay silent after the upload. Restart it with `& $esptool --chip esp32s3 --port COM19 --after watchdog-reset read-mac`, wait about 5 s, then open the serial port (115200 baud) and type `s`. `arduino-cli monitor -p COM19 -c baudrate=115200` works too.
+- Expected: node `node <MAC>, hub <MAC>, <n> dBm, light off` and `battery <n> mV`; hub `hub <MAC>, channel 6, up <n> s`, then one line per node that is online. A node needs a few seconds (up to about 25 s after a restart) to find the hub.
+- **Opening a serial port restarts the board**, and the hub restarts too when you open its port. Wait again before judging the connection.
+- A board in deep sleep has no USB port at all. Press its button, or hold BOOT while plugging it in.
+
+### 12.5 Rules and pitfalls (read before changing code)
+
+**Protocol and radio**
+- A new or changed message: edit `protocol.h`, add it to `msgLength()`, **bump `PROTO_VERSION`**, and make sure it fits the receive buffer: `RX_MAX_LEN` in `common.h` is the longest of `MsgStatus`, `MsgBuzz` and `MsgLight`. **Add a new longer message to that `maxOf()`.** Otherwise `onReceive()` silently drops every packet of that type (this broke Buzzer Plus once: nodes never received the light commands, so nothing was ever acknowledged). Then reflash all buzzers.
+- Do not raise `WIFI_TX_POWER` without a burst test (`t` on a node) on **all** boards: 13 dBm made nodes lose the connection even when close (2026-12-20); full power did the same on 2026-12-17. 8.5 dBm is the tested value.
+- Weak links exist: -85 to -98 dBm was seen at normal distance, before the 3 cm wire antenna was added (4.1). A board without that wire is the first suspect for a weak link. Check every new buzzer position with the burst test and keep metal and wires away from the antenna end (see the antenna notes in 6 and 12.6).
+- ESP-NOW callbacks only enqueue. Never put game logic or `Serial` output in them.
+
+**Code**
+- Never block `loop()`: no long `delay()`, no waiting `while`. Serial output must not stall: TX timeout is 5 ms, never 0 (7).
+- Keep `game.h` and `action.h` free of radio, web and hardware calls: that keeps them testable on a PC (`tools/hosttest`). Timers use `esp_timer_get_time()`, which the host test stubs.
+- The hub measures times, nodes send ages and durations (section 8). Do not send absolute timestamps.
+- A page-visible change goes through `stateJson()` in `hub/main.cpp`, and the matching rendering in `data/master.html` or `data/action.js`. Add the field on both sides, and keep commands under 200 bytes (`WEB_CMD_MAX`). Names are shown as text, never as HTML.
+- A new setting that both hub and nodes use belongs in `config.h`: then every buzzer must be reflashed.
+- `BATTERY_MONITOR = true` is the shipped setting. Flash a board **without** the voltage divider with it set to `false`, otherwise its floating `D0` may read a plausible voltage. Readings below `NO_BATTERY_MV` (2.5 V) are ignored; the node sleeps below `CRITICAL_BATTERY_MV` (3.3 V, 10 readings in a row).
+- Per-board hardware differences are build flags, not runtime settings: today only `NEO_PIXELS`. `USE_BOOT_BUTTON` and `USE_STATUS_LED` are bench-test aids; switch them off for battery use.
+- The LED helper `Led` rewrites the same value every 500 ms on purpose: a pixel can miss a write.
+
+**Working on the PC**
+- Several tools may edit the working tree at once (people and Claude sessions). Run `git status` and `git diff` before flashing or committing, and flash only from a committed tree.
+- Windows: Git warns that LF will be replaced by CRLF. That is harmless.
+- `.pio/` and `tools/hosttest/out/` are build output, not source.
+
+### 12.6 State of the project and how to continue
+
+**Branches and commits**
+- `game-web-app` is the main line of development (`main` is the old M1 state). Experiments go on their own branch (for example `wip-2026-12-20`, the ring work, now merged).
+- Commit and push only when asked. Commit messages describe what changed and what was tested.
+
+**Test set (2026-12-21)**
+
+| MAC | Role | Build | Notes |
+|---|---|---|---|
+| `1C:29:04:C7:9B:64` | hub | `build.ps1 hub` | divider fitted; port often COM12 |
+| `1C:29:04:C6:CC:B4` | node | `-Pixels 16` | fully equipped: divider, NeoPixel switch, **16 pixel ring**; weakest link (about -98 dBm) |
+| `1C:29:04:C8:2F:F0` | node | single pixel | its battery was down to about 3.6 V |
+| `1C:29:04:C7:A2:18` | node | single pixel | its battery is suspected to be broken (check at the cell with USB unplugged) |
+| `1C:29:04:C6:D5:A0` | node | – | bare board without divider; still has old firmware; build it with `BATTERY_MONITOR = false` |
+
+COM numbers change when a board is replugged: identify boards by MAC (12.4).
+
+**Done and tested on hardware:** discovery, heartbeat, `BUZZ` with ACK, quiz, reaction game, Buzzer Plus, registration and names, deep sleep (command, idle, empty battery), battery warning on `/master`, voltage divider (3.855 V against 3.83 V), the 16 pixel ring with one running pixel, `LIGHT` / `LIGHT_ACK` protocol 5.
+
+**Open**
+- `/board`: scoreboard and sounds on a laptop (milestone M4); the file `data/board.html` does not exist yet.
+- M5: measure battery runtime and deep sleep current; test the enclosures and real distances.
+- The host test (`tools/hosttest`) needs a C++ compiler on the PC.
+- `platformio.ini` is untested (needs several GB of platform files).
+- Hub idle sleep, and pressing buttons keeps all buzzers awake: not yet confirmed (14.2).
+- Antenna: the 3 cm wire antenna (4.1) improves reception significantly. Still to do: write down which boards have it (add a column to the test set table), document the exact position of the wire, and measure the signal strength of the whole set with it. If it is not enough, a board with an antenna connector is the next option.
+- The PCB has two headers named `H3` (14.1).
+
+**After any change, check this before calling it done** (hub + at least 3 nodes, one of them the ring buzzer):
+1. Every buzzer connects (the `s` command on a node, or the node list on `/master`).
+2. Quiz: register, play to the winner. Reaction game: a few rounds. Buzzer Plus: a run with 3 or more buzzers, the circle runs on the ring and goes dark on a press.
+3. **Sleep all** puts every buzzer to sleep; each wakes by its button and connects again.
+4. Battery warning: a buzzer below 3.5 V appears at the top of `/master` (a bench supply on the battery input can fake this).
+5. `.\tools\build.ps1 hub` and `.\tools\build.ps1 node -Pixels 16` still compile.
 
 ## 13. Acceptance criteria (v1)
 

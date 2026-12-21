@@ -51,20 +51,20 @@ Pressing a dark buzzer scores nothing and has no penalty. It is counted as a wro
 
 A level is **10 steps**. A short sound and a 3 s break separate the levels.
 
-The level at which **double lights** start can be set on the phone before a run (default 6). The table shows the default. With another setting, the levels below it use one light at 3.0 s, shortened by 10 % per level, and the first double level starts again at 3.5 s.
+The level at which **double lights** start can be set on the phone before a run (default 6). The table shows the default. With another setting, the levels below it use one light at 1.5 s, shortened by 10 % per level, and the first double level starts again at 1.75 s.
 
 | Level | Lights | Light time (Normal) |
 |---|---|---|
-| 1 | 1 | 3.0 s |
-| 2 | 1 | 2.7 s |
-| 3 | 1 | 2.4 s |
-| 4 | 1 | 2.2 s |
-| 5 | 1 | 2.0 s |
-| 6 | **2** | 3.5 s |
-| 7 | **2** | 3.2 s |
-| 8+ | 2 | 10 % shorter per level, not below 1.5 s |
+| 1 | 1 | 1.5 s |
+| 2 | 1 | 1.35 s |
+| 3 | 1 | 1.2 s |
+| 4 | 1 | 1.1 s |
+| 5 | 1 | 1.0 s |
+| 6 | **2** | 1.75 s |
+| 7 | **2** | 1.6 s |
+| 8+ | 2 | 10 % shorter per level, not below 0.75 s |
 
-Single-light levels never go below 0.8 s.
+Single-light levels never go below 0.4 s.
 
 **Difficulty** scales all light times, because the right values depend on how far apart the buzzers are: Easy ×1.4, Normal ×1.0, Hard ×0.7.
 

@@ -249,13 +249,13 @@ class ActionGame {
 
   bool timeUp() const { return settings.workout && durationS() >= settings.minutes * 60u; }
 
+  // How long the lights of a step stay on (FSD_BuzzerPlus.md chapter 4; the values are in config.h).
   uint32_t lightMs() const {
     bool two = level >= settings.doubleLevel;
-    float ms = two ? 3500 : 3000;
-    for (uint8_t i = two ? settings.doubleLevel : 1; i < level; i++) ms *= 0.9f;
-    static const float FACTOR[] = {1.4f, 1.0f, 0.7f};
-    ms *= FACTOR[settings.difficulty];
-    uint32_t floorMs = two ? 1500 : 800;
+    float ms = two ? ACTION_LIGHT_DOUBLE_MS : ACTION_LIGHT_SINGLE_MS;
+    for (uint8_t i = two ? settings.doubleLevel : 1; i < level; i++) ms *= ACTION_LEVEL_FACTOR;
+    ms *= ACTION_DIFFICULTY_FACTOR[settings.difficulty];
+    uint32_t floorMs = two ? ACTION_LIGHT_DOUBLE_MIN_MS : ACTION_LIGHT_SINGLE_MIN_MS;
     return ms < floorMs ? floorMs : (uint32_t)ms;
   }
 

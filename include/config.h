@@ -48,6 +48,14 @@ constexpr uint8_t ACTION_MIN_BUZZERS = 3;
 constexpr uint8_t ACTION_MAX_BUZZERS = 8;
 constexpr uint8_t ACTION_LIVES = 3;
 constexpr uint8_t ACTION_STEPS_PER_LEVEL = 10;
+// Light time per step (FSD_BuzzerPlus.md chapter 4). Level 1 starts at the single value; the first
+// double level starts again at the double value; every further level is shorter by ACTION_LEVEL_FACTOR.
+constexpr uint32_t ACTION_LIGHT_SINGLE_MS = 1500;
+constexpr uint32_t ACTION_LIGHT_DOUBLE_MS = 1750;
+constexpr float ACTION_LEVEL_FACTOR = 0.9f;
+constexpr uint32_t ACTION_LIGHT_SINGLE_MIN_MS = 400;   // single-light levels never go below
+constexpr uint32_t ACTION_LIGHT_DOUBLE_MIN_MS = 750;   // double-light levels never go below
+constexpr float ACTION_DIFFICULTY_FACTOR[3] = {1.4f, 1.0f, 0.7f};  // easy, normal, hard
 constexpr uint32_t ACTION_GAP_MIN_MS = 500;    // random pause before a light
 constexpr uint32_t ACTION_GAP_MAX_MS = 1500;
 constexpr uint32_t ACTION_BREAK_MS = 3000;     // between levels
